@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0 (Beta)
+
+- Webseiten-Code liest frisch ein (Live-Fund Forever, 15.11.2026): Nach dem Öffnen der Gildenbank 1 Gold und 20 Seidenstoff eingezahlt, sofort exportiert – beides fehlte im Code. Grindkeep las Log, Inhalt und Kontostand nur einmal beim Öffnen, der Export nahm diesen alten Stand. Jetzt fordert der Webseiten-Export bei offener Gildenbank vorher alles neu an (Item-Log und Inhalt jedes einsehbaren Fachs, Geld-Log, Kontostand), zeigt „Lese Gildenbank neu ein …“ und baut den Code erst, wenn die Antworten da sind. Das gilt für `/gkeep webseite`, den Knopf im Export-Fenster und das Zahnrad-Menü. Kommt nach 4 Sekunden nicht alles an, entsteht der Code trotzdem, und Grindkeep sagt, welche Teile nicht frisch gelesen werden konnten. Wer während des Wartens noch einmal drückt, startet keinen zweiten Lauf.
+- Bei geschlossener Gildenbank nimmt der Export wie bisher den gespeicherten Stand und nennt dessen Alter („Stand von vor 12 Minuten – für aktuelle Daten die Gildenbank öffnen“).
+- Nachlesen nach Ein- und Auszahlungen: Bei offener Gildenbank liest Grindkeep nach jeder Gold- oder Item-Ein-/Auszahlung still nach, 1,5 Sekunden nach dem letzten Ereignis (mehrere Einzahlungen kurz hintereinander lösen ein Nachlesen aus). Die Antworten auf die eigenen Abfragen lösen kein weiteres Nachlesen aus, beim Schließen der Bank wird ein eingeplantes Nachlesen verworfen. Den Kontostand merkt sich Grindkeep sofort bei jeder Änderung.
+- Fächer und Plätze im Webseiten-Code: neue Zeilenarten `F` (je gekauftem Fach: Nummer, Name, einsehbar, belegte Plätze) und `P` (je belegtem Platz: Fach, Platz 1–98, ItemID, Menge) für die Fächer-Ansicht der Webseite. Ein Fach, das nicht einsehbar ist oder beim letzten Einlesen nicht vollständig gelesen wurde, steht mit „einsehbar = 0“ und ohne Plätze im Code – Grindkeep rät keine Plätze. Gespeicherte Daten aus 1.4.2 haben noch keine Plätze; bis zum nächsten Öffnen der Gildenbank enthält der Code dann gar keine F/P-Zeilen.
+- Das Format bleibt Version 1: Alle bisherigen Zeilen sind unverändert (auch `E`), ältere Webseiten ignorieren die neuen Zeilen. Beschreibung in `docs/GKW1.md`, Beispiel in `docs/GKW1-beispiel-1.5.0.txt`.
+- Tests: Frisch-Einlesen, Zeitlimit, doppeltes Drücken, geschlossene Bank, Entprellen und F/P-Zeilen mit nachgebauter WoW-API und steuerbarer Uhr; Beispiel-Exporte mit `tests/example.lua`.
+
 ## 1.4.2 (Beta)
 
 - Der Webseiten-Code schickt in der Zeile `I` jetzt zusätzlich Gegenstandsklasse und -unterklasse aus dem Spiel mit (`C_Item.GetItemInfoInstant`, ohne Serverabfrage). Damit kann die Webseite den Bestand in Kategorien sortieren (z. B. Handwerkswaren › Metall & Stein). Kennt das Spiel einen Gegenstand nicht, fehlen die beiden Felder. Codes aus 1.4.0 und 1.4.1 bleiben gültig.

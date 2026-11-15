@@ -1,6 +1,6 @@
 # Grindkeep → Webseite: Austauschformat GKW1
 
-Stand: Grindkeep 1.4.2 (Beta), 08.10.2026 (Ergänzung: Klasse und Unterklasse in der I-Zeile). Ursprünglich Grindkeep 1.4.0, 30.09.2026. Erzeugt im Spiel mit `/gkeep webseite` (Standard: seit dem letzten Export mit 7 Tagen Überlappung), `/gkeep webseite alles` oder `/gkeep webseite <Tage>`. Quelle: `WebExport.lua` im Addon.
+Stand: Grindkeep 1.5.0 (Beta), 15.11.2026 (Ergänzung: Zeilen F und P für Fächer und Plätze). Davor 1.4.2, 08.10.2026 (Klasse und Unterklasse in der I-Zeile). Ursprünglich Grindkeep 1.4.0, 30.09.2026. Erzeugt im Spiel mit `/gkeep webseite` (Standard: seit dem letzten Export mit 7 Tagen Überlappung), `/gkeep webseite alles` oder `/gkeep webseite <Tage>`. Quelle: `WebExport.lua` im Addon.
 
 ## Hülle
 
@@ -23,7 +23,11 @@ UTF-8-Text, Zeilen mit `\n`, Felder mit Tabulator. Erstes Feld = Zeilenart. Fehl
 | `S` | ItemID, Itemname, Gesamt, davon Gildenbank, davon Lager-Twinks, Mindestbestand (0 = keiner) |
 | `C` | Eintrag-ID (je Gilde im Addon), ItemID (0 = freier Text, z. B. „Gold für Fach 3“), Name/Text, Ziel, Vorhanden, Erledigt (`0`/`1`), Notiz |
 | `I` | ItemID, Qualität (`0`–`7`: grau, weiß, grün, blau, lila, orange, Artefakt, Erbstück), **optional** classID, subclassID. **Seit Grindkeep 1.4.1**, eine Zeile je Gegenstand aus T/S/C, nur wenn die Qualität bekannt ist. classID und subclassID **seit 1.4.2** (siehe unten). Codes aus 1.4.0 (ohne I-Zeilen) und 1.4.1 (I-Zeilen mit zwei Feldern) bleiben gültig. Zählt **nicht** in `E`. |
+| `F` | Fach-Nr., Fachname, sichtbar (`0`/`1`), belegt. **Seit Grindkeep 1.5.0**, eine Zeile je gekauftem Gildenbankfach (siehe unten). Zählt **nicht** in `E`. |
+| `P` | Fach-Nr., Platz (1–98), ItemID, Menge. **Seit Grindkeep 1.5.0**, eine Zeile je belegtem Platz eines Fachs mit sichtbar = 1 (siehe unten). Zählt **nicht** in `E`. |
 | `E` | Anzahl T, Anzahl S, Anzahl C (Kontrolle: muss zu den gelesenen Zeilen passen) |
+
+Reihenfolge in der Nutzlast: H, T…, S…, C…, I…, F…, P…, E (E bleibt die letzte Zeile).
 
 ### Klasse und Unterklasse in der I-Zeile (seit 1.4.2)
 
@@ -37,6 +41,56 @@ I	<ItemID>	<Qualität>	<classID>	<subclassID>
 - Die Zahlen sind die Blizzard-Kennungen (`Enum.ItemClass`, je Klasse eigene Unterklassen). Beispiele: `7 7` = Handwerkswaren › Metall & Stein, `7 5` = Handwerkswaren › Stoff, `2 7` = Waffe › Einhandschwert, `0 1` = Verbrauchbares › Trank.
 - Eine I-Zeile entsteht weiterhin nur, wenn die Qualität bekannt ist. Ein leeres Qualitätsfeld würde als `0` (grau) gelesen.
 - Ältere Leser, die nur zwei Felder lesen, übersehen die Zusatzfelder einfach. Die Formatversion bleibt `1`.
+
+### Fächer und Plätze: Zeilen F und P (seit 1.5.0)
+
+Die Formatversion bleibt `1`. Es kommen zwei neue Zeilenarten dazu; ältere Leser ignorieren unbekannte Zeilenarten. Alle bisherigen Zeilen (H, T, S, C, I, E) bleiben Feld für Feld unverändert (auch E: weiter genau Anzahl T, Anzahl S, Anzahl C).
+
+**Zeile F – ein gekauftes Gildenbankfach**
+
+```
+F	<Fach-Nr>	<Fachname>	<sichtbar>	<belegt>
+```
+
+- Fach-Nr.: 1 … Anzahl gekaufter Fächer (`GetNumGuildBankTabs`), lückenlos, eine Zeile je gekauftem Fach.
+- Fachname: wie im Spiel (bereinigt wie alle Texte), darf leer sein.
+- sichtbar: `1` = der Exporteur darf das Fach ansehen und es wurde vollständig gelesen; `0` = nicht einsehbar oder nicht gelesen (dann gibt es für dieses Fach keine P-Zeilen und die Webseite zeigt „für den Exporteur nicht einsehbar“ statt leerer Plätze).
+- belegt: Anzahl belegter Plätze in diesem Fach = Anzahl der P-Zeilen dieses Fachs (Kontrolle; bei sichtbar = 0 steht 0).
+
+**Zeile P – ein belegter Platz**
+
+```
+P	<Fach-Nr>	<Platz>	<ItemID>	<Menge>
+```
+
+- Platz: 1 … 98, die Platznummer des Spiels (`GetGuildBankItemInfo(tab, slot)`).
+- Nur belegte Plätze, nur in Fächern mit sichtbar = 1. ItemID > 0, Menge ≥ 1.
+- Lage im Raster (14 Spalten × 7 Zeilen, wie im Spiel spaltenweise von oben nach unten): Spalte = (Platz − 1) div 7 (0 … 13), Zeile = (Platz − 1) mod 7 (0 … 6). Platz 1 = oben links, Platz 7 = unten links, Platz 8 = oben in der zweiten Spalte, Platz 92 = oben rechts, Platz 98 = unten rechts. Die Webseite zeichnet 7 Doppelspalten (Spalten 0+1, 2+3, …) mit kleinem Abstand dazwischen.
+- Qualität und Klasse je Gegenstand kommen wie bisher über die I-Zeile (auch für Gegenstände, die nur in P vorkommen, schreibt Grindkeep eine I-Zeile).
+
+**Wann Grindkeep F/P schreibt**
+
+- Grundlage ist der zuletzt gespeicherte Inhalt der Fächer (beim Öffnen der Bank, beim Nachlesen nach Ein-/Auszahlungen und vor dem Webseiten-Export bei offener Bank neu gelesen). Bei geschlossener Bank ist das der Stand des letzten Einlesens – derselbe, aus dem auch die S-Zeilen stammen.
+- Ein Fach gilt nur als sichtbar = 1, wenn es bei diesem Einlesen vollständig gelesen wurde: einsehbar, die Antwort des Servers kam an, und jeder belegte Platz lieferte eine ItemID. Sonst sichtbar = 0 ohne P-Zeilen (keine geratenen Plätze).
+- Wurde kein Fach vollständig gelesen (oder stammen die gespeicherten Daten noch aus 1.4.2 ohne Plätze), schreibt Grindkeep gar keine F/P-Zeilen.
+
+**Regeln für die Webseite**
+
+- Export ohne F-Zeilen (bis Grindkeep 1.4.2): weiter voll lesbar; es gibt dann keine Platzdaten → Hinweis „Für die Fächer-Ansicht bitte mit Grindkeep neu exportieren“ und Liste.
+- F ohne passende P-Anzahl (belegt ≠ gelesene P-Zeilen des Fachs), Platz außerhalb 1 … 98, doppelter Platz, Fach-Nr. ohne F-Zeile: Import nicht abbrechen, aber die Platzdaten dieses Imports verwerfen und in der Vorschau klar melden („Platzdaten unvollständig – Fächer-Ansicht bleibt beim letzten Stand“ bzw. ohne Stand: Hinweis wie oben).
+- Platzdaten sind eine Momentaufnahme wie der Bestand: bei jedem übernommenen Import mit Platzdaten komplett ersetzen.
+- Das Bankguthaben kommt wie bisher aus der H-Zeile.
+
+Beispiel (Nutzlast-Ausschnitt):
+
+```
+I	4306	1	7	5
+F	1	Fach 1	1	3
+P	1	1	12345	1
+P	1	2	12346	1
+P	1	92	4306	20
+E	0	1	0
+```
 
 Unbekannte Zeilenarten ignorieren (spätere Versionen dürfen Arten ergänzen). Die Formatversion bleibt `1` (die I-Zeile ist eine Ergänzung). Andere Formatversion als `1`: ablehnen mit Hinweis „Grindkeep bzw. Webseite aktualisieren“.
 
@@ -74,6 +128,29 @@ I	99998	3
 ```
 
 Die letzte Zeile zeigt einen Gegenstand, den der Client nicht kannte: Qualität aus dem Link, ohne Klasse.
+
+Vollständiges Beispiel ab 1.5.0 mit Fächern und Plätzen: `GKW1-beispiel-1.5.0.txt` (daneben) dekodiert zu:
+
+```
+H	1	Vermächtnis der Allianz	Nethergarde	Mara Funkenflug	1794787200	1.5.0	0	12345678	1794787200	16001
+T	1794787200	Mara Funkenflug	item	deposit	1	Handwerk	4306	20	0	Seidenstoff
+T	1794787200	Mara Funkenflug	gold	deposit	0		0	0	10000	
+S	2770	Kupfererz	35	35	0	100
+S	4306	Seidenstoff	20	20	0	0
+S	12360	Arkanitbarren	3	3	0	0
+I	2770	1	7	7
+I	4306	1	7	5
+I	12360	2	7	7
+F	1	Handwerk	1	4
+F	2	Offiziere	0	0
+P	1	1	2770	20
+P	1	2	2770	15
+P	1	8	4306	20
+P	1	92	12360	3
+E	2	3	0
+```
+
+Prüfsumme des Beispiels: `85706f26`. Fach 2 ist für den Exporteur nicht einsehbar: sichtbar = 0, belegt = 0, keine P-Zeilen.
 
 ## Referenz-Dekoder (Python)
 
