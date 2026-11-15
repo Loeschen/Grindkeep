@@ -156,7 +156,7 @@ function Stub.Install(profile)
     _G.PlaySound = function() end
     _G.IsShiftKeyDown = function() return false end
     _G.GetCursorPosition = function() return 0, 0 end
-    _G.GetTime = function() return os.clock() end
+    _G.GetTime = function() return Stub.clock end
     _G.GetServerTime = function() return Stub.now end
     _G.BreakUpLargeNumbers = function(n) return tostring(n) end
     _G.GetCoinTextureString = function(c) return tostring(c) .. "c" end
@@ -170,7 +170,13 @@ function Stub.Install(profile)
         PlayerInteractionType = { Banker = 8, GuildBanker = 10 },
         BagIndex = { Backpack = 0, Bag_1 = 1, Bag_2 = 2, Bag_3 = 3, Bag_4 = 4, ReagentBag = 5, Bank = -1 },
     }
-    _G.C_Timer = { After = function(sec, fn) table.insert(Stub.timers, fn) end }
+    -- Steuerbare Uhr (seit 1.5.0): C_Timer.After merkt sich die Faelligkeit,
+    -- Stub.Advance(sek) laesst die Zeit laufen (OnUpdate + faellige Timer).
+    -- Stub.RunTimers() fuehrt wie bisher alles sofort aus.
+    Stub.clock = 1000
+    _G.C_Timer = { After = function(sec, fn)
+        table.insert(Stub.timers, { due = Stub.clock + (tonumber(sec) or 0), fn = fn })
+    end }
 
     -- Sprache und Uhr
     Stub.locale = Stub.locale or "deDE"
@@ -220,6 +226,8 @@ function Stub.Install(profile)
         [2589] = { name = "Leinenstoff", quality = 1, type = "Handwerkswaren", class = 7, subclass = 5 },
         [19019] = { name = "Donnerzorn; Gesegnete Klinge", quality = 5, type = "Waffe", class = 2, subclass = 7 },
         [13444] = { name = "Großer Manatrank", quality = 1, type = "Verbrauchbar", class = 0, subclass = 1 },
+        [4306] = { name = "Seidenstoff", quality = 1, type = "Handwerkswaren", class = 7, subclass = 5 },
+        [12360] = { name = "Arkanitbarren", quality = 2, type = "Handwerkswaren", class = 7, subclass = 7 },
     }
     local function ItemInfo(q)
         local id = tonumber(q) or tonumber(tostring(q):match("item:(%d+)"))
@@ -289,7 +297,8 @@ function Stub.Install(profile)
         return tab.name, 136001, tab.viewable, true, 0, 0
     end
     _G.QueryGuildBankTabInfo = function() end
-    _G.GetGuildBankMoney = function() return 22000000 end
+    Stub.bank.balance = 22000000
+    _G.GetGuildBankMoney = function() return Stub.bank.balance end
     Stub.queries = {}
     _G.QueryGuildBankLog = function(t) table.insert(Stub.queries, { kind = "log", tab = t }) end
     _G.QueryGuildBankTab = function(t) table.insert(Stub.queries, { kind = "tab", tab = t }) end
@@ -328,14 +337,63 @@ function Stub.Fire(event, ...)
     end
 end
 
--- Alle anstehenden C_Timer-Rueckrufe ausfuehren (auch neu eingeplante)
+-- Alle anstehenden C_Timer-Rueckrufe ausfuehren (auch neu eingeplante),
+-- ohne auf die Uhr zu achten
 function Stub.RunTimers()
     local guard = 0
     while #Stub.timers > 0 and guard < 1000 do
         guard = guard + 1
-        local fn = table.remove(Stub.timers, 1)
-        fn()
+        local t = table.remove(Stub.timers, 1)
+        t.fn()
     end
+end
+
+-- Zeit vorlaufen lassen: in Schritten von step Sekunden (Standard 0,1)
+-- OnUpdate aufrufen und faellige Timer in der Reihenfolge ihrer
+-- Faelligkeit ausfuehren
+function Stub.Advance(sec, step)
+    step = step or 0.1
+    local target = Stub.clock + sec
+    while Stub.clock < target - 1e-9 do
+        local dt = math.min(step, target - Stub.clock)
+        Stub.clock = Stub.clock + dt
+        Stub.Tick(dt)
+        while true do
+            local bestI
+            for i, t in ipairs(Stub.timers) do
+                if t.due <= Stub.clock + 1e-9 and (not bestI or t.due < Stub.timers[bestI].due) then bestI = i end
+            end
+            if not bestI then break end
+            local t = table.remove(Stub.timers, bestI)
+            t.fn()
+        end
+    end
+end
+
+-- Noch nicht faellige Timer (fuer Tests: "nichts mehr eingeplant")
+function Stub.PendingTimers()
+    return #Stub.timers
+end
+
+-- Der "Server" beantwortet alle noch offenen Abfragen mit dem passenden
+-- Ereignis (Log -> GUILDBANKLOG_UPDATE, Fach -> GUILDBANKBAGSLOTS_CHANGED).
+-- skip(q) = true: diese Abfrage bleibt unbeantwortet.
+Stub.served = 0
+function Stub.Serve(skip)
+    local guard = 0
+    while Stub.served < #Stub.queries and guard < 200 do
+        guard = guard + 1
+        Stub.served = Stub.served + 1
+        local q = Stub.queries[Stub.served]
+        if not (skip and skip(q)) then
+            Stub.Fire(q.kind == "log" and "GUILDBANKLOG_UPDATE" or "GUILDBANKBAGSLOTS_CHANGED")
+        end
+    end
+end
+
+function Stub.ResetQueries()
+    Stub.queries = {}
+    Stub.served = 0
 end
 
 -- OnUpdate aller Frames einmal mit elapsed Sekunden aufrufen

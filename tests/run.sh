@@ -1,6 +1,7 @@
 #!/bin/sh
 # Alle Tests: Syntax (luac5.1 -p), statische Pruefungen, Laufzeit-Tests
-# fuer WoW Forever und Retail. Mit GRINDHUB_BOT=<Pfad zu grindhub-bot>
+# fuer WoW Forever und Retail, Beispiel-Exporte (tests/example.lua; mit
+# GK_EXAMPLE_DIR=<Ordner> werden export_neu.txt und export_alt.txt geschrieben). Mit GRINDHUB_BOT=<Pfad zu grindhub-bot>
 # zusaetzlich der Gegentest mit dem Parser der Webseite (gkw.py).
 # Aufruf: sh tests/run.sh
 set -e
@@ -10,6 +11,7 @@ for f in *.lua tests/*.lua; do
 done
 echo "[syntax] alle Dateien fehlerfrei"
 lua5.1 tests/static.lua
+lua5.1 tests/example.lua
 if [ -n "$GRINDHUB_BOT" ]; then
     codes=$(mktemp)
     GK_CODES_OUT="$codes" lua5.1 tests/run.lua forever
