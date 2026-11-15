@@ -524,10 +524,26 @@ nextBtn:SetScript("OnClick", function() state.part = state.part + 1; ShowPart() 
 local EXPLAIN = { discord = "EXPORT_EXPLAIN_DISCORD", csv = "EXPORT_EXPLAIN_CSV", text = "EXPORT_EXPLAIN_TEXT",
     web = "EXPORT_EXPLAIN_WEB" }
 
--- Webseiten-Code (seit 1.4.1 per Knopf, vorher nur /gkeep webseite)
+-- Webseiten-Code (seit 1.4.1 per Knopf, vorher nur /gkeep webseite).
+-- Seit 1.5.0: bei offener Gildenbank erst frisch einlesen, dann bauen.
+-- state.webResult haelt das Ergebnis des Einlesens fuer genau einen Bau.
 local function BuildWeb()
     local WebExport = _G.GrindkeepWebExport
     if not WebExport then return { L["EXPORT_FAILED"] } end
+    local S = _G.GrindkeepScanner
+    local result = state.webResult
+    state.webResult = nil
+    if not result and S and S.RefreshForExport and S.IsBankOpen and S.IsBankOpen() then
+        -- Laeuft schon ein Einlesen, wird dieses Fenster nur mit benachrichtigt
+        S.RefreshForExport("window", function(res)
+            if Frame:IsShown() and state.format == "web" then
+                state.webResult = res
+                Rebuild()
+            end
+        end)
+        explain:SetText(L["REFRESH_START"])
+        return { "" }
+    end
     local ok, code, counts, label = pcall(WebExport.BuildCode, state.webRange == "all" and "alles" or nil)
     if not ok or not code then
         explain:SetText(L["WEB_NO_GUILD"])
@@ -535,8 +551,10 @@ local function BuildWeb()
     end
     local g = DB.GetGuildData and DB.GetGuildData()
     if g then g.lastWebExportTs = DB.Now() end
+    local note = WebExport.StatusNote and WebExport.StatusNote(result)
     explain:SetText(L["EXPORT_EXPLAIN_WEB"] .. "\n" ..
-        string.format(L["EXPORT_WEB_COUNTS"], counts.t, label, counts.s, counts.c))
+        string.format(L["EXPORT_WEB_COUNTS"], counts.t, label, counts.s, counts.c)
+        .. (note and ("\n" .. note) or ""))
     return { code }
 end
 

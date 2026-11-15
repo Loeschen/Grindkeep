@@ -943,7 +943,12 @@ end
 -- und ein Zusammenrechnen alter und neuer Staende wuerde nur falsche
 -- Zahlen erzeugen.
 -- ============================================================
-function Database.SetInventorySnapshot(items, tabsInfo)
+-- Seit 1.5.0 zusaetzlich (fuer die Faecher-Ansicht der Webseite):
+--   layout = { tabCount = <gekaufte Faecher>, names = { [tab] = "Name" },
+--              read = { [tab] = true }, slots = { [tab] = { [platz] = { itemID, menge } } } }
+-- read/slots nur fuer Faecher, die bei diesem Einlesen VOLLSTAENDIG gelesen
+-- wurden. Ohne layout (aeltere Aufrufe) gibt es danach keine Platzdaten.
+function Database.SetInventorySnapshot(items, tabsInfo, layout)
     local g = GetGuildData()
     if not g then return false end
 
@@ -962,7 +967,47 @@ function Database.SetInventorySnapshot(items, tabsInfo)
     g.inventory.items = fresh
     g.inventory.tabs = tabsInfo or {}
     g.inventory.scannedAt = Database.Now()
+    if type(layout) == "table" then
+        g.inventory.tabCount = tonumber(layout.tabCount) or 0
+        g.inventory.tabNamesAll = layout.names or {}
+        g.inventory.tabRead = layout.read or {}
+        g.inventory.slots = layout.slots or {}
+    else
+        g.inventory.tabCount, g.inventory.tabNamesAll, g.inventory.tabRead, g.inventory.slots = nil, nil, nil, nil
+    end
     return true
+end
+
+-- Faecher und Plaetze fuer den Webseiten-Export (seit 1.5.0). Rueckgabe:
+-- Liste { tab, name, visible, slots = { { slot, itemID, count }, ... } } je
+-- gekauftem Fach, oder nil, wenn kein Fach vollstaendig gelesen wurde.
+-- Gespeicherte Daten aus aelteren Versionen haben gar keine Plaetze: nil.
+function Database.GetBankLayout()
+    local g = GetGuildData()
+    local inv = g and g.inventory
+    if not inv or type(inv.tabRead) ~= "table" or type(inv.slots) ~= "table" then return nil end
+    local n = tonumber(inv.tabCount) or 0
+    local list, anyRead = {}, false
+    for tab = 1, n do
+        local visible = inv.tabRead[tab] == true and type(inv.slots[tab]) == "table"
+        local names = type(inv.tabNamesAll) == "table" and inv.tabNamesAll or {}
+        local entry = { tab = tab, name = names[tab] or "", visible = visible, slots = {} }
+        if visible then
+            anyRead = true
+            for slot, s in pairs(inv.slots[tab]) do
+                local itemID = type(s) == "table" and tonumber(s[1]) or nil
+                local count = type(s) == "table" and tonumber(s[2]) or nil
+                slot = tonumber(slot)
+                if slot and slot >= 1 and slot <= 98 and itemID and itemID > 0 and count and count >= 1 then
+                    table.insert(entry.slots, { slot = slot, itemID = itemID, count = count })
+                end
+            end
+            table.sort(entry.slots, function(a, b) return a.slot < b.slot end)
+        end
+        table.insert(list, entry)
+    end
+    if not anyRead then return nil end
+    return list
 end
 
 function Database.GetInventory()

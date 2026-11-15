@@ -53,6 +53,10 @@ local DB = _G.GrindkeepDatabase
 local L = _G.GrindkeepLocale
 local MAX_LOG = MAX_GUILDBANK_TRANSACTIONS or 25
 local TIMEOUT_SECONDS = 2.0 -- Fallback pro Tab, falls GUILDBANKLOG_UPDATE ausbleibt
+-- Seit 1.5.0 (siehe "Frisch einlesen" weiter unten):
+local REFRESH_TIMEOUT = 4.0  -- Webseiten-Export: hoechstens so lange auf frische Daten warten (gesamt)
+local DEBOUNCE_SECONDS = 1.5 -- Nachlesen so lange nach dem LETZTEN Ein-/Auszahlungs-Ereignis
+local ECHO_SECONDS = 1.0     -- Ereignisse so kurz nach eigenem Einlesen gelten als dessen Echo
 
 local function Print(msg)
     print("|cff2ecc71[Grindkeep]|r " .. tostring(msg))
@@ -655,7 +659,31 @@ end
 
 local scanItemTabs = 0
 
+-- Kontostand der Gildenbank merken (seit 1.4.0 beim Scan, seit 1.5.0 auch
+-- bei GUILDBANK_UPDATE_MONEY und am Ende des Frisch-Einlesens). Bei offener
+-- Bank haelt der Client den Betrag aktuell. Rueckgabe: true = gelesen.
+local function ReadBankMoney()
+    local g = DB.GetGuildData()
+    local ok, money = pcall(function() return GetGuildBankMoney and GetGuildBankMoney() end)
+    if g and ok and type(money) == "number" then
+        g.bankMoney, g.bankMoneyAt = money, DB.Now()
+        return true
+    end
+    return false
+end
+
 local RetryNamesLater -- Vorwaertsdeklaration (siehe RetryNames)
+
+-- Seit 1.5.0: Frisch-Einlesen fuer den Webseiten-Export und das
+-- Nachlesen nach Ein-/Auszahlungen (siehe "Frisch einlesen" unten).
+local refresh = nil       -- laufender Export-Lauf (hoechstens einer)
+local quietRun = false    -- eigenes Nachlesen: keine Scan-Meldungen im Chat
+local forceInvScan = false -- nach dem Log-Scan den Bestand auf jeden Fall lesen
+local OnOwnScanDone       -- Vorwaertsdeklaration
+
+local function ChatMessages()
+    return DB.GetSetting("scanChatMessages") and not quietRun
+end
 
 local function FinishScan()
     scanning = false
@@ -663,18 +691,23 @@ local function FinishScan()
     if RetryNamesLater then RetryNamesLater() end
     if DB.SetLastLogScan then DB.SetLastLogScan(scanItemTabs) end
     if _G.GrindkeepUI and _G.GrindkeepUI.Refresh then _G.GrindkeepUI.Refresh() end
-    if DB.GetSetting("scanChatMessages") then
+    if ChatMessages() then
         Print(string.format(L["CORE_SCAN_DONE"], totalNewThisRun))
     end
 
     -- Direkt im Anschluss den Bestand erfassen (seit v0.8). Bewusst
     -- danach und nicht parallel: beides fragt denselben Server, und
     -- nacheinander bleibt nachvollziehbar, welcher Teil klemmt, falls
-    -- etwas schiefgeht. Abschaltbar ueber die Einstellungen.
-    if DB.GetSetting("autoStockScan")
+    -- etwas schiefgeht. Abschaltbar ueber die Einstellungen; beim
+    -- Frisch-Einlesen (seit 1.5.0) immer.
+    local force = forceInvScan
+    forceInvScan = false
+    local started = false
+    if (DB.GetSetting("autoStockScan") or force)
         and _G.GrindkeepScanner and _G.GrindkeepScanner.StartInventoryScan then
-        _G.GrindkeepScanner.StartInventoryScan()
+        started = _G.GrindkeepScanner.StartInventoryScan() == true
     end
+    if not started and OnOwnScanDone then OnOwnScanDone() end
 end
 
 local function FireQuery(target)
@@ -716,6 +749,10 @@ local function ProcessCurrentTarget(confirmed)
         n = ProcessItemTab(currentTarget.tab, confirmed)
     else
         n = ProcessMoneyLog(confirmed)
+    end
+    -- Frisch-Einlesen: nur eine echte Antwort (Ereignis) zaehlt als frisch
+    if refresh and refresh.started and confirmed then
+        refresh.fresh[currentTarget.kind == "item" and ("log:" .. currentTarget.tab) or "moneylog"] = true
     end
     totalNewThisRun = totalNewThisRun + n
     AdvanceQueue()
@@ -777,13 +814,7 @@ local function StartScan()
     end
 
     -- Kontostand der Gildenbank merken (fuer den Webseiten-Export, seit 1.4.0)
-    do
-        local g = DB.GetGuildData()
-        local ok, money = pcall(function() return GetGuildBankMoney and GetGuildBankMoney() end)
-        if g and ok and type(money) == "number" then
-            g.bankMoney, g.bankMoneyAt = money, DB.Now()
-        end
-    end
+    ReadBankMoney()
 
     local numTabs = (GetNumGuildBankTabs and GetNumGuildBankTabs()) or 0
     scanQueue = {}
@@ -807,13 +838,14 @@ local function StartScan()
 
     totalNewThisRun = 0
     scanning = true
-    if DB.GetSetting("scanChatMessages") then
+    if ChatMessages() then
         -- Anzahl der TATSAECHLICH gescannten Faecher melden, nicht die
         -- Gesamtzahl moeglicher Faecher - sonst liest sich "Scan ueber
         -- 6 Faecher" so, als gaebe es sechs, obwohl nur eines gekauft ist.
         Print(string.format(L["CORE_SCAN_START"], #scanQueue - 1))
     end
     AdvanceQueue()
+    return true
 end
 
 -- ============================================================
@@ -841,15 +873,23 @@ local invAccum = nil
 local invTabNames = nil
 local invUnresolved = 0
 local invTimedOut = nil -- [tabIndex] = true, wenn der Server das Fach nicht geliefert hat
+-- Seit 1.5.0: Plaetze je Fach fuer die Faecher-Ansicht der Webseite
+local invSlots = nil      -- [tabIndex] = { [platz] = { itemID, menge } }
+local invIncomplete = nil -- [tabIndex] = true, wenn ein belegter Platz keine ItemID lieferte
+local invRead = nil       -- [tabIndex] = true, wenn das Fach gelesen wurde (nicht Timeout)
+local invNumTabs = 0
+local invAllNames = nil   -- Namen ALLER gekauften Faecher, auch nicht einsehbarer
 
 local InvAdvance -- Vorwaertsdeklaration
 
 local function ReadTabContents(tabIndex)
     if not GetGuildBankItemInfo then return end
 
+    local slots = {}
+    invSlots[tabIndex] = slots
     for slot = 1, MAX_SLOTS do
         local ok, texture, count, _, _, quality = pcall(GetGuildBankItemInfo, tabIndex, slot)
-        if not ok then break end
+        if not ok then invIncomplete[tabIndex] = true break end
         if texture and count and count > 0 then
             local link
             if GetGuildBankItemLink then
@@ -858,6 +898,14 @@ local function ReadTabContents(tabIndex)
             end
 
             local itemID = ItemIdFromLink(link)
+            if itemID and itemID > 0 then
+                -- Platz merken (seit 1.5.0): Platznummer des Spiels, ItemID, Menge
+                slots[slot] = { itemID, count }
+            else
+                -- Ein belegter Platz ohne ItemID: die Platzdaten dieses Fachs
+                -- sind nicht vollstaendig, also gar keine (nichts raten).
+                invIncomplete[tabIndex] = true
+            end
             if itemID then
                 local entry = invAccum[itemID]
                 if not entry then
@@ -908,18 +956,32 @@ local function FinishInventoryScan()
 
     local total = 0
     for _ in pairs(invAccum or {}) do total = total + 1 end
-    DB.SetInventorySnapshot(invAccum or {}, invTabNames or {})
 
-    if DB.GetSetting("scanChatMessages") then
+    -- Faecher und Plaetze (seit 1.5.0). Nur ein Fach, das bei DIESEM
+    -- Einlesen vollstaendig gelesen wurde, bekommt Plaetze; Timeout,
+    -- nicht einsehbar oder ein Platz ohne ItemID heisst: keine Plaetze.
+    local layout = { tabCount = invNumTabs, names = invAllNames or {}, read = {}, slots = {} }
+    for tabIndex in pairs(invRead or {}) do
+        if not (invTimedOut and invTimedOut[tabIndex]) and not (invIncomplete and invIncomplete[tabIndex])
+            and invSlots and invSlots[tabIndex] then
+            layout.read[tabIndex] = true
+            layout.slots[tabIndex] = invSlots[tabIndex]
+            if refresh and refresh.started then refresh.fresh["inv:" .. tabIndex] = true end
+        end
+    end
+    DB.SetInventorySnapshot(invAccum or {}, invTabNames or {}, layout)
+
+    if ChatMessages() then
         Print(string.format(L["CORE_STOCK_SCAN_DONE"], total))
         if invUnresolved > 0 then
             Print(string.format(L["CORE_STOCK_UNRESOLVED"], invUnresolved))
         end
     end
 
-    -- Wenn Mindestbestaende hinterlegt sind: kurz melden, was fehlt.
+    -- Wenn Mindestbestaende hinterlegt sind: kurz melden, was fehlt
+    -- (nicht bei jedem stillen Nachlesen nach einer Einzahlung).
     local missing = DB.GetStockList(true)
-    if #missing > 0 then
+    if #missing > 0 and not quietRun then
         Print(string.format(L["CORE_STOCK_MISSING_HINT"], #missing))
     end
 
@@ -929,6 +991,7 @@ local function FinishInventoryScan()
     if _G.GrindkeepStockUI and _G.GrindkeepStockUI.Refresh then
         _G.GrindkeepStockUI.Refresh()
     end
+    if OnOwnScanDone then OnOwnScanDone() end
 end
 
 local function InvProcessCurrent(timedOut)
@@ -938,6 +1001,7 @@ local function InvProcessCurrent(timedOut)
         invTimedOut[invTarget] = true
     else
         ReadTabContents(invTarget)
+        invRead[invTarget] = true
     end
     InvAdvance()
 end
@@ -985,11 +1049,13 @@ local function StartInventoryScan()
 
     local numTabs = (GetNumGuildBankTabs and GetNumGuildBankTabs()) or 0
     invQueue = {}
+    invAllNames = {}
     for t = 1, numTabs do
         local skip = false
         if GetGuildBankTabInfo then
-            local ok, _, _, isViewable = pcall(GetGuildBankTabInfo, t)
+            local ok, name, _, isViewable = pcall(GetGuildBankTabInfo, t)
             if ok and isViewable == false then skip = true end
+            if ok and type(name) == "string" then invAllNames[t] = name end
         end
         if not skip then table.insert(invQueue, t) end
     end
@@ -998,12 +1064,15 @@ local function StartInventoryScan()
     invTabNames = {}
     invUnresolved = 0
     invTimedOut = {}
+    invSlots, invIncomplete, invRead = {}, {}, {}
+    invNumTabs = numTabs
     invScanning = true
 
-    if DB.GetSetting("scanChatMessages") then
+    if ChatMessages() then
         Print(string.format(L["CORE_STOCK_SCAN_START"], #invQueue))
     end
     InvAdvance()
+    return true
 end
 
 -- Bank geschlossen, waehrend noch gescannt wird: sauber abbrechen, ohne
@@ -1021,6 +1090,190 @@ local function AbortScans()
         invQueue = {}
         invAccum = nil
     end
+    quietRun = false
+    forceInvScan = false
+end
+
+-- ============================================================
+-- Frisch einlesen (seit 1.5.0)
+--
+-- Live-Fund 15.11.2026: Nach dem Oeffnen der Gildenbank 1 Gold und 20
+-- Seidenstoff eingezahlt, sofort den Webseiten-Code erzeugt - beides
+-- fehlte. Ursache: Log, Inhalt und Kontostand wurden nur EINMAL beim
+-- Oeffnen gelesen (TriggerAutoScan, danach autoScanArmed = false bis zum
+-- Schliessen), der Export baute aus diesem gespeicherten Stand.
+--
+-- 1) Webseiten-Export bei offener Bank: erst alles neu anfordern (Log
+--    und Inhalt jedes einsehbaren Fachs, Geld-Log, Kontostand), auf die
+--    Antworten warten - hoechstens REFRESH_TIMEOUT Sekunden - und dann
+--    exportieren. Es laeuft hoechstens EIN solcher Lauf; wer waehrenddessen
+--    noch einmal drueckt, wird nur mit benachrichtigt.
+-- 2) Bei offener Bank nach jeder Gold- oder Item-Ein-/Auszahlung
+--    (GUILDBANK_UPDATE_MONEY, GUILDBANKBAGSLOTS_CHANGED) einmal still
+--    nachlesen, DEBOUNCE_SECONDS nach dem letzten Ereignis. Ereignisse
+--    waehrend eines eigenen Einlesens und bis ECHO_SECONDS danach sind
+--    die Antworten auf die eigenen Abfragen und loesen nichts aus - sonst
+--    wuerde sich das Nachlesen selbst immer wieder anstossen.
+-- ============================================================
+local autoScanPending = false -- Auto-Scan beim Oeffnen ist eingeplant, laeuft aber noch nicht
+local lastOwnScanEnd = nil    -- GetTime() am Ende des letzten Einlesens
+local debounceGen = 0         -- jede neue Einplanung macht die vorige wirkungslos
+
+local function Clock()
+    return (GetTime and GetTime()) or DB.Now()
+end
+
+local function Busy()
+    return scanning or invScanning or autoScanPending
+end
+
+-- Volles Einlesen: Logs aller einsehbaren Faecher und Geld-Log, danach
+-- der Inhalt aller einsehbaren Faecher. Rueckgabe: true = gestartet.
+local function StartFullScan(quiet)
+    quietRun = quiet and true or false
+    forceInvScan = true
+    if StartScan() then return true end
+    forceInvScan = false
+    if StartInventoryScan() then return true end
+    quietRun = false
+    return false
+end
+
+-- Was ist bei diesem Lauf NICHT frisch gelesen worden? Liste von Texten.
+local function MissingParts(r)
+    local parts = {}
+    for _, t in ipairs(r.tabs) do
+        local logOk, invOk = r.fresh["log:" .. t], r.fresh["inv:" .. t]
+        if not logOk and not invOk then
+            table.insert(parts, string.format(L["REFRESH_PART_TAB"], t))
+        elseif not logOk then
+            table.insert(parts, string.format(L["REFRESH_PART_TABLOG"], t))
+        elseif not invOk then
+            table.insert(parts, string.format(L["REFRESH_PART_TABITEMS"], t))
+        end
+    end
+    if not r.fresh.moneylog then table.insert(parts, L["REFRESH_PART_MONEYLOG"]) end
+    if not r.fresh.money then table.insert(parts, L["REFRESH_PART_MONEY"]) end
+    return parts
+end
+
+local function CompleteRefresh(reason)
+    local r = refresh
+    if not r then return end
+    refresh = nil
+    -- Kontostand: bei offener Bank haelt der Client ihn aktuell
+    -- (GUILDBANK_UPDATE_MONEY); deshalb zum Schluss noch einmal lesen.
+    if IsBankOpen() and ReadBankMoney() then r.fresh.money = true end
+    local result = { reason = reason, missing = MissingParts(r) }
+    result.complete = #result.missing == 0
+    local waiters = r.waiters
+    local function notify()
+        for _, key in ipairs(r.order) do
+            local fn = waiters[key]
+            if fn then
+                local ok, err = pcall(fn, result)
+                if not ok then Print(tostring(err)) end
+            end
+        end
+    end
+    -- Nie innerhalb des Aufrufs von RefreshForExport selbst melden: der
+    -- Aufrufer (Export-Fenster) soll erst seine Wartemeldung setzen koennen.
+    if r.starting and C_Timer and C_Timer.After then C_Timer.After(0, notify) else notify() end
+end
+
+local function BeginRefreshScan(r)
+    r.queued = false
+    r.started = true
+    r.tabs = {}
+    local numTabs = (GetNumGuildBankTabs and GetNumGuildBankTabs()) or 0
+    for t = 1, numTabs do
+        local viewable = true
+        if GetGuildBankTabInfo then
+            local ok, _, _, isViewable = pcall(GetGuildBankTabInfo, t)
+            if ok and isViewable == false then viewable = false end
+        end
+        if viewable then table.insert(r.tabs, t) end
+    end
+    if not StartFullScan(true) then CompleteRefresh("failed") end
+end
+
+OnOwnScanDone = function()
+    lastOwnScanEnd = Clock()
+    quietRun = false
+    local r = refresh
+    if not r then return end
+    if r.queued then
+        -- Ein fremdes Einlesen (z. B. beim Oeffnen) ist fertig: jetzt das eigene
+        BeginRefreshScan(r)
+    elseif r.started then
+        CompleteRefresh("done")
+    end
+end
+
+-- onDone(result) wird gerufen, wenn frisch gelesen ist oder das Zeitlimit
+-- ablaeuft. key: wer wartet ("chat", "window"); derselbe key ersetzt seinen
+-- vorigen Rueckruf. Rueckgabe: "started", "running" (laeuft schon, kein
+-- zweiter Lauf) oder "closed" (Bank zu, nichts angefordert).
+local function RefreshForExport(key, onDone)
+    if not IsBankOpen() then return "closed" end
+    key = key or "default"
+    if refresh then
+        if not refresh.waiters[key] then table.insert(refresh.order, key) end
+        refresh.waiters[key] = onDone
+        return "running"
+    end
+    local r = { waiters = { [key] = onDone }, order = { key }, fresh = {}, tabs = {}, starting = true }
+    refresh = r
+    debounceGen = debounceGen + 1 -- ein eingeplantes Nachlesen ist damit erledigt
+    autoScanPending = false       -- ebenso der verzoegerte Scan beim Oeffnen
+    Print(L["REFRESH_START"])
+    if C_Timer and C_Timer.After then
+        C_Timer.After(REFRESH_TIMEOUT, function()
+            if refresh == r then CompleteRefresh("timeout") end
+        end)
+    end
+    if scanning or invScanning then
+        -- Laeuft schon ein Einlesen (z. B. direkt nach dem Oeffnen), erst
+        -- dessen Ende abwarten und dann selbst alles neu anfordern.
+        r.queued = true
+    else
+        BeginRefreshScan(r)
+    end
+    r.starting = false
+    return "started"
+end
+
+local function StartReread()
+    if not IsBankOpen() or Busy() or refresh then return end
+    StartFullScan(true)
+end
+
+-- Gold- oder Item-Ein-/Auszahlung bei offener Bank: entprellt nachlesen.
+local function OnBankChanged()
+    if not IsBankOpen() then return end
+    if Busy() or refresh then return end -- Antwort auf eine eigene Abfrage
+    if lastOwnScanEnd and Clock() - lastOwnScanEnd < ECHO_SECONDS then return end -- Echo
+    debounceGen = debounceGen + 1
+    local gen = debounceGen
+    if not (C_Timer and C_Timer.After) then return end
+    C_Timer.After(DEBOUNCE_SECONDS, function()
+        if gen ~= debounceGen then return end -- es kam noch ein Ereignis oder die Bank ging zu
+        StartReread()
+    end)
+end
+
+-- Wie alt ist der gespeicherte Stand (Log und Inhalt)? Sekunden oder nil.
+local function StoredAge()
+    local g = DB.GetGuildData()
+    if not g then return nil end
+    local at
+    local logAt = g.lastLogScan and tonumber(g.lastLogScan.at)
+    local invAt = g.inventory and tonumber(g.inventory.scannedAt)
+    for _, v in ipairs({ logAt or false, invAt or false }) do
+        if v and (not at or v < at) then at = v end
+    end
+    if not at then return nil end
+    return math.max(0, DB.Now() - at)
 end
 
 local function OnBagSlotsChanged()
@@ -1031,6 +1284,13 @@ end
 _G.GrindkeepScanner = {
     StartScan = StartScan,
     StartInventoryScan = StartInventoryScan,
+    -- seit 1.5.0 (Webseiten-Export)
+    IsBankOpen = IsBankOpen,
+    RefreshForExport = RefreshForExport,
+    IsRefreshing = function() return refresh ~= nil end,
+    StoredAge = StoredAge,
+    REFRESH_TIMEOUT = REFRESH_TIMEOUT,
+    DEBOUNCE_SECONDS = DEBOUNCE_SECONDS,
 }
 
 -- ============================================================
@@ -1053,6 +1313,7 @@ frame:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 -- da ein Client, der ein Ereignis nicht kennt, sonst einen Fehler wirft.
 pcall(frame.RegisterEvent, frame, "GUILDBANKBAGSLOTS_CHANGED") -- Bestands-Scan
 pcall(frame.RegisterEvent, frame, "GUILDBANKFRAME_CLOSED")
+pcall(frame.RegisterEvent, frame, "GUILDBANK_UPDATE_MONEY") -- Kontostand, Nachlesen (seit 1.5.0)
 pcall(frame.RegisterEvent, frame, "PLAYER_INTERACTION_MANAGER_FRAME_SHOW")
 pcall(frame.RegisterEvent, frame, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
 
@@ -1066,12 +1327,18 @@ end
 local function OnBankClosed()
     bankOpen = false
     autoScanArmed = true
+    autoScanPending = false
+    debounceGen = debounceGen + 1 -- eingeplantes Nachlesen verwerfen (seit 1.5.0)
     AbortScans()
+    -- Ein wartender Webseiten-Export bekommt, was bis jetzt da ist
+    if refresh then CompleteRefresh("closed") end
 end
 
 -- Rechtzeitig vor dem Ablauf pruefen: der Scan startet mit etwas
 -- Verzoegerung, in der die Bank schon wieder zu sein kann.
 local function StartScanIfOpen()
+    if not autoScanPending then return end -- Bank war inzwischen zu
+    autoScanPending = false
     if IsBankOpen() then StartScan() end
 end
 
@@ -1079,6 +1346,7 @@ local function TriggerAutoScan()
     if not autoScanArmed then return end
     if not DB.GetSetting("autoScanOnOpen") then return end
     autoScanArmed = false
+    autoScanPending = true
     -- Kurz warten: direkt im Moment des Oeffnens hat der Client die Logs
     -- noch nicht angefordert; der Scan wuerde sonst ins Leere laufen.
     if C_Timer and C_Timer.After then
@@ -1136,7 +1404,16 @@ frame:SetScript("OnEvent", function(self, event, ...)
             OnBankClosed()
         end
     elseif event == "GUILDBANKBAGSLOTS_CHANGED" then
-        OnBagSlotsChanged()
+        -- Waehrend des Bestands-Scans die Antwort auf die eigene Abfrage,
+        -- sonst (seit 1.5.0) eine Item-Ein-/Auszahlung: entprellt nachlesen.
+        if invScanning then OnBagSlotsChanged() else OnBankChanged() end
+    elseif event == "GUILDBANK_UPDATE_MONEY" then
+        -- Kontostand geaendert (seit 1.5.0): sofort merken, dann nachlesen
+        if IsBankOpen() then
+            ReadBankMoney()
+            if refresh and refresh.started then refresh.fresh.money = true end
+            OnBankChanged()
+        end
     elseif event == "GUILDBANKLOG_UPDATE" then
         OnLogUpdate()
     elseif event == "GET_ITEM_INFO_RECEIVED" then

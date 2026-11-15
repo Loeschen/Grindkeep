@@ -21,7 +21,14 @@
          Seit 1.4.2 optional dahinter classID und subclassID aus
          C_Item.GetItemInfoInstant (Gegenstandsklasse/-unterklasse fuer die
          Kategorien der Webseite). Fehlen beide, wenn das Spiel sie nicht kennt.
+      F  Fach-Nr  Fachname  sichtbar(0|1)  belegt   - seit 1.5.0, je gekauftem Fach
+      P  Fach-Nr  Platz(1-98)  ItemID  Menge         - seit 1.5.0, je belegtem Platz
+         eines Fachs mit sichtbar=1. Platz = Platznummer des Spiels
+         (GetGuildBankItemInfo(tab, slot)), im Raster spaltenweise: Spalte =
+         (Platz-1) div 7, Zeile = (Platz-1) mod 7. Ohne vollstaendig gelesenes
+         Fach gar keine F/P-Zeilen. Zaehlen nicht in E.
       E  AnzahlT  AnzahlS  AnzahlC
+    Reihenfolge: H, T..., S..., C..., I..., F..., P..., E (E immer zuletzt).
     Zeiten: Unix-Sekunden (Serverzeit). Fehlende Zahlen: 0. Spielernamen roh,
     so wie das Bank-Log sie liefert (in WoW Forever mit Nachnamen).
     Tabulatoren und Zeilenumbrueche in Texten werden durch Leerzeichen ersetzt,
@@ -205,6 +212,28 @@ function WebExport.BuildPayload(mode)
         nC = nC + 1
     end
 
+    -- Faecher und Plaetze (seit 1.5.0) fuer die Faecher-Ansicht der Webseite.
+    -- Vor den I-Zeilen gesammelt, damit auch Gegenstaende, die nur auf einem
+    -- Platz vorkommen, eine I-Zeile bekommen; geschrieben nach den I-Zeilen.
+    local layoutLines = {}
+    local layout = DB.GetBankLayout and DB.GetBankLayout()
+    if layout then
+        local inv = DB.GetInventory and DB.GetInventory()
+        local pLines = {}
+        for _, tab in ipairs(layout) do
+            local used = tab.visible and #tab.slots or 0
+            table.insert(layoutLines, Line({ "F", Num(tab.tab), tab.name or "", tab.visible and "1" or "0", Num(used) }))
+            if tab.visible then
+                for _, s in ipairs(tab.slots) do
+                    table.insert(pLines, Line({ "P", Num(tab.tab), Num(s.slot), Num(s.itemID), Num(s.count) }))
+                    local known = inv and inv.items and inv.items[s.itemID]
+                    Remember(s.itemID, known and known.itemLink)
+                end
+            end
+        end
+        for _, l in ipairs(pLines) do table.insert(layoutLines, l) end
+    end
+
     -- Seltenheit je Gegenstand (seit 1.4.1), damit die Webseite die Namen
     -- in der passenden Farbe zeigen kann; seit 1.4.2 dahinter Klasse und
     -- Unterklasse fuer die Kategorien. Ohne bekannte Seltenheit keine Zeile:
@@ -221,8 +250,10 @@ function WebExport.BuildPayload(mode)
         end
     end
 
+    for _, l in ipairs(layoutLines) do table.insert(lines, l) end
+
     table.insert(lines, Line({ "E", Num(nT), Num(nS), Num(nC) }))
-    return table.concat(lines, "\n"), { t = nT, s = nS, c = nC }, label, sinceTs
+    return table.concat(lines, "\n"), { t = nT, s = nS, c = nC, f = layout and #layout or 0 }, label, sinceTs
 end
 
 function WebExport.BuildCode(mode)
@@ -233,7 +264,36 @@ function WebExport.BuildCode(mode)
     return "GKW1:" .. enc(payload) .. ":" .. WebExport.Adler32(payload), counts, label, sinceTs
 end
 
-function WebExport.Show(mode)
+-- Alter in Worten ("12 Minuten", "3 Stunden", "2 Tagen")
+local function AgeText(sec)
+    sec = tonumber(sec) or 0
+    local min = math.floor(sec / 60)
+    if min < 1 then return L["WEB_AGE_LESS_MINUTE"] end
+    if min == 1 then return L["WEB_AGE_MINUTE"] end
+    if min < 120 then return string.format(L["WEB_AGE_MINUTES"], min) end
+    local hours = math.floor(min / 60)
+    if hours < 48 then return string.format(L["WEB_AGE_HOURS"], hours) end
+    return string.format(L["WEB_AGE_DAYS"], math.floor(hours / 24))
+end
+WebExport.AgeText = AgeText
+
+-- Hinweis zum Datenstand des Codes (seit 1.5.0). result: Ergebnis des
+-- Frisch-Einlesens oder nil (Bank war geschlossen). Rueckgabe: Text oder nil.
+function WebExport.StatusNote(result)
+    if result == nil then
+        local S = _G.GrindkeepScanner
+        local age = S and S.StoredAge and S.StoredAge()
+        if not age then return L["WEB_STORED_NEVER"] end
+        return string.format(L["WEB_STORED_AGE"], AgeText(age))
+    end
+    if result.complete then return L["WEB_FRESH_OK"] end
+    local parts = table.concat(result.missing or {}, ", ")
+    if result.reason == "closed" then return string.format(L["WEB_FRESH_CLOSED"], parts) end
+    if result.reason == "failed" then return string.format(L["WEB_FRESH_FAILED"], parts) end
+    return string.format(L["WEB_FRESH_TIMEOUT"], parts)
+end
+
+local function ShowNow(mode, result)
     local code, counts, label = WebExport.BuildCode(mode)
     if not code then
         Print(L["WEB_NO_GUILD"])
@@ -245,4 +305,21 @@ function WebExport.Show(mode)
         _G.GrindkeepComm.ShowTextWindow(L["WEB_TITLE"], code)
     end
     Print(string.format(L["WEB_DONE"], counts.t, label, counts.s, counts.c))
+    local note = WebExport.StatusNote(result)
+    if note then Print(note) end
+end
+
+-- /gkeep webseite: bei offener Bank erst frisch einlesen (seit 1.5.0)
+function WebExport.Show(mode)
+    local S = _G.GrindkeepScanner
+    if S and S.RefreshForExport and S.IsBankOpen and S.IsBankOpen() then
+        local status = S.RefreshForExport("chat", function(result) ShowNow(mode, result) end)
+        if status == "running" then
+            Print(L["REFRESH_RUNNING"])
+            return
+        elseif status == "started" then
+            return
+        end
+    end
+    ShowNow(mode, nil)
 end

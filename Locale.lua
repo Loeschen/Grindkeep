@@ -587,8 +587,8 @@ local STRINGS = {
         deDE = "/gkeep unalt <Twink>      - Twink-Zuordnung aufheben",
     },
     CORE_HELP_WEB = {
-        enUS = "/gkeep webseite [all/<days>] - code for the guild website (bank, stock, collection list)",
-        deDE = "/gkeep webseite [alles/<Tage>] - Code für die Gilden-Webseite (Bank, Bestand, Sammelliste)",
+        enUS = "/gkeep webseite [all/<days>] - code for the guild website (bank, stock, tabs, collection list)",
+        deDE = "/gkeep webseite [alles/<Tage>] - Code für die Gilden-Webseite (Bank, Bestand, Fächer, Sammelliste)",
     },
     WEB_TITLE = {
         enUS = "Grindkeep - code for the guild website",
@@ -605,6 +605,46 @@ local STRINGS = {
         enUS = "No guild data yet - open the guild bank once first.",
         deDE = "Noch keine Gildendaten - bitte zuerst einmal die Gildenbank öffnen.",
     },
+    -- Frisch einlesen vor dem Webseiten-Export (seit 1.5.0)
+    REFRESH_START = { enUS = "Re-reading the guild bank …", deDE = "Lese Gildenbank neu ein …" },
+    REFRESH_RUNNING = {
+        enUS = "The guild bank is being re-read right now - the code follows in a moment.",
+        deDE = "Die Gildenbank wird gerade neu eingelesen – der Code kommt gleich.",
+    },
+    REFRESH_PART_TAB = { enUS = "tab %d", deDE = "Fach %d" },
+    REFRESH_PART_TABLOG = { enUS = "log of tab %d", deDE = "Log von Fach %d" },
+    REFRESH_PART_TABITEMS = { enUS = "contents of tab %d", deDE = "Inhalt von Fach %d" },
+    REFRESH_PART_MONEYLOG = { enUS = "money log", deDE = "Geld-Log" },
+    REFRESH_PART_MONEY = { enUS = "balance", deDE = "Kontostand" },
+    WEB_FRESH_OK = {
+        enUS = "Freshly read from the open guild bank.",
+        deDE = "Frisch aus der geöffneten Gildenbank gelesen.",
+    },
+    WEB_FRESH_TIMEOUT = {
+        enUS = "Attention: time limit reached. Not freshly read: %s. For these the code contains the last saved data.",
+        deDE = "Achtung: Zeitlimit erreicht. Nicht frisch gelesen: %s. Dafür enthält der Code den zuletzt gespeicherten Stand.",
+    },
+    WEB_FRESH_CLOSED = {
+        enUS = "Attention: the guild bank was closed before reading finished. Not freshly read: %s. For these the code contains the last saved data.",
+        deDE = "Achtung: Die Gildenbank wurde geschlossen, bevor alles gelesen war. Nicht frisch gelesen: %s. Dafür enthält der Code den zuletzt gespeicherten Stand.",
+    },
+    WEB_FRESH_FAILED = {
+        enUS = "Attention: re-reading was not possible. Not freshly read: %s. The code contains the last saved data.",
+        deDE = "Achtung: Neu einlesen war nicht möglich. Nicht frisch gelesen: %s. Der Code enthält den zuletzt gespeicherten Stand.",
+    },
+    WEB_STORED_AGE = {
+        enUS = "Guild bank closed: data from %s ago - open the guild bank for current data.",
+        deDE = "Gildenbank geschlossen: Stand von vor %s – für aktuelle Daten die Gildenbank öffnen.",
+    },
+    WEB_STORED_NEVER = {
+        enUS = "Guild bank closed and never read yet - open the guild bank for current data.",
+        deDE = "Gildenbank geschlossen und noch nie eingelesen – für aktuelle Daten die Gildenbank öffnen.",
+    },
+    WEB_AGE_LESS_MINUTE = { enUS = "less than a minute", deDE = "weniger als einer Minute" },
+    WEB_AGE_MINUTE = { enUS = "1 minute", deDE = "1 Minute" },
+    WEB_AGE_MINUTES = { enUS = "%d minutes", deDE = "%d Minuten" },
+    WEB_AGE_HOURS = { enUS = "%d hours", deDE = "%d Stunden" },
+    WEB_AGE_DAYS = { enUS = "%d days", deDE = "%d Tagen" },
     CORE_HELP_NAMES = {
         enUS = "/gkeep namen              - show how Grindkeep sees names (troubleshooting)",
         deDE = "/gkeep namen              - zeigt, wie Grindkeep Namen sieht (Fehlersuche)",
@@ -1031,8 +1071,8 @@ local STRINGS = {
     EXPORT_COL_ITEMS_OUT = { enUS = "Items out", deDE = "Gegenstände raus" },
     HELP_H_STORAGE = { enUS = "Storage alts, collect list, export", deDE = "Lager-Twinks, Sammelliste, Export" },
     HELP_T_STORAGE = {
-        enUS = "No guild bank yet, or the bank is full? Log in your bank alt, open the Stock tab and tick \"This character is a storage alt\". Grindkeep then records its bags and - whenever you open it - its bank. Stock, minimum amounts and the collect list count guild bank and storage alts together.\n\nCollect list: what the guild is collecting right now, with target amount and note. With an item, the progress is counted automatically.\n\nExport (gear menu or the buttons on the pages): collect list, stock, transactions or balances as ready-made Discord text or as a spreadsheet.",
-        deDE = "Noch keine Gildenbank, oder die Bank ist voll? Bank-Twink einloggen, im Reiter Bestand den Haken \"Dieser Charakter ist ein Lager-Twink\" setzen. Grindkeep erfasst dann seine Taschen und - sobald du sie öffnest - seine Bank. Bestand, Mindestmengen und Sammelliste zählen Gildenbank und Lager-Twinks zusammen.\n\nSammelliste: was die Gilde gerade sammelt, mit Zielmenge und Notiz. Mit Gegenstand zählt Grindkeep den Stand selbst.\n\nExport (Zahnrad-Menü oder die Knöpfe auf den Seiten): Sammelliste, Bestand, Vorgänge oder Bilanzen als fertiger Discord-Text oder als Tabelle.",
+        enUS = "No guild bank yet, or the bank is full? Log in your bank alt, open the Stock tab and tick \"This character is a storage alt\". Grindkeep then records its bags and - whenever you open it - its bank. Stock, minimum amounts and the collect list count guild bank and storage alts together.\n\nCollect list: what the guild is collecting right now, with target amount and note. With an item, the progress is counted automatically.\n\nExport (gear menu or the buttons on the pages): collect list, stock, transactions or balances as ready-made Discord text or as a spreadsheet.\n\nWebsite code: with the guild bank open, Grindkeep first re-reads logs, contents of all tabs and the balance (at most 4 seconds) and then builds the code, including tabs and slots for the tab view on the website. With the bank closed it uses the saved data and tells you how old it is.",
+        deDE = "Noch keine Gildenbank, oder die Bank ist voll? Bank-Twink einloggen, im Reiter Bestand den Haken \"Dieser Charakter ist ein Lager-Twink\" setzen. Grindkeep erfasst dann seine Taschen und - sobald du sie öffnest - seine Bank. Bestand, Mindestmengen und Sammelliste zählen Gildenbank und Lager-Twinks zusammen.\n\nSammelliste: was die Gilde gerade sammelt, mit Zielmenge und Notiz. Mit Gegenstand zählt Grindkeep den Stand selbst.\n\nExport (Zahnrad-Menü oder die Knöpfe auf den Seiten): Sammelliste, Bestand, Vorgänge oder Bilanzen als fertiger Discord-Text oder als Tabelle.\n\nWebseiten-Code: Bei offener Gildenbank liest Grindkeep vorher Logs, Inhalt aller Fächer und Kontostand neu ein (höchstens 4 Sekunden) und baut erst dann den Code, mit Fächern und Plätzen für die Fächer-Ansicht der Webseite. Bei geschlossener Bank nimmt es den gespeicherten Stand und sagt, wie alt er ist.",
     },
     -- seit 1.4.2: volle Namen statt nur Vorname
     CORE_ALTS_AMBIGUOUS = {
