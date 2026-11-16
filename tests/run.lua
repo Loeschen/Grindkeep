@@ -268,9 +268,11 @@ local function WithRoster(extra)
     return r
 end
 -- Gildenliste aus rohen Namen (ohne Realm, wie im Forever-Client)
-local function RawRoster(names)
+-- (der eigene Charakter steht immer in der Liste seiner Gilde)
+local function RawRoster(names, withoutMe)
     local r = {}
     for _, n in ipairs(names) do r[#r + 1] = { name = n, rank = 5 } end
+    if not withoutMe then r[#r + 1] = { name = Stub.playerName, rank = 0 } end
     return r
 end
 -- Gildenlisten-Ereignis wie im Spiel, dann Entprellung und Nachpruefung
@@ -281,9 +283,11 @@ local function RosterEvent(times)
 end
 -- Neue "Sitzung": Daten laden wie beim Einloggen (ADDON_LOADED), Hinweis
 -- wieder frei
-local function LoadSession(alts, schema)
+-- keepMarks: dauerhafte Merker "nicht eindeutig" aus dem vorigen Test behalten
+local function LoadSession(alts, schema, keepMarks)
     local g = DB.GetGuildData()
     g.alts = alts
+    if not keepMarks then g.unclearShortAlts = nil end
     GrindkeepDB.schemaVersion = schema
     DB.altState.hinted = false
     Stub.printed = {}
@@ -401,7 +405,10 @@ test("1.5.1: gleicher Vorname - Anna (ohne Vorgaenge) und Anna Meier-Schulz, Gil
         eq(AltsText(g), "Anna Krause=Brakk Felsbrecher;Anna Meier-Schulz=Mara Funkenflug", "beide richtig, nichts geloescht")
         eq(DB.GetMain("Anna Krause"), "Brakk Felsbrecher", "Anna Krause")
         eq(DB.GetMain("Anna Meier-Schulz"), "Mara Funkenflug", "Anna Meier-Schulz")
-        eq(#Stub.printed, 0, "kein Hinweis: nichts offen")
+        eq(Printed("CORE_ALTS_RESOLVED"), "Anna Krause \226\134\146 Brakk Felsbrecher; Anna Meier-Schulz \226\134\146 Mara Funkenflug",
+            "jede Aufloesung genannt")
+        eq(Printed("CORE_ALTS_AMBIGUOUS"), nil, "kein Hinweis: nichts offen")
+        eq(Printed("CORE_ALTS_UNMATCHED"), nil, "kein Hinweis: nichts offen")
     end)
 end)
 
@@ -552,8 +559,193 @@ test("1.5.1: zwei Kurznamen auf denselben vollen Namen: nur bei gleichem Main zu
         g = LoadSession({ ["Anna"] = "Brakk", ["Anna-Schulz"] = "Brakk" }, 6)
         RosterEvent()
         eq(AltsText(g), "Anna Meier-Schulz=Brakk Felsbrecher", "gleicher Main: zusammengelegt")
-        eq(#Stub.printed, 0, "kein Hinweis")
+        eq(Printed("CORE_ALTS_RESOLVED"), "Anna Meier-Schulz \226\134\146 Brakk Felsbrecher", "Aufloesung genannt")
+        eq(Printed("CORE_ALTS_AMBIGUOUS"), nil, "kein Hinweis")
     end)
+end)
+
+local ARROW = " \226\134\146 "
+
+test("1.5.1: Gildenliste mit Luecken (Zahl stimmt, Namen fehlen noch): erst aufloesen, wenn alle da sind", function()
+    WithTx({ "Krutolo Zitterhand" }, function()
+        local names = { "Lena Graumähne", "Krutolo Zitterhand", "Brakk Felsbrecher", "Lena Funke" }
+        Stub.roster = RawRoster(names)
+        local filled = false
+        local orig = _G.GetGuildRosterInfo
+        _G.GetGuildRosterInfo = function(i)
+            if i >= 4 and not filled then return nil end -- Lena Funke und der eigene Charakter fehlen noch
+            return orig(i)
+        end
+        local ok, err = pcall(function()
+            local g = LoadSession({ ["Lena"] = "Krutolo Zitterhand" }, 6)
+            local runs = DB.altState.runs
+            RosterEvent()
+            Stub.Advance(10)
+            eq(DB.altState.runs, runs, "mit Luecken kein Versuch")
+            eq(AltsText(g), "Lena=Krutolo Zitterhand", "nichts aufgeloest")
+            filled = true -- gleiche Zahl, jetzt mit allen Namen
+            Stub.Advance(5)
+            eq(DB.altState.runs, runs + 1, "danach ein Versuch, obwohl die Zahl gleich blieb")
+            eq(AltsText(g), "Lena=Krutolo Zitterhand", "zwei Lenas: nicht eindeutig, nicht Lena Graumähne")
+            eq(Printed("CORE_ALTS_AMBIGUOUS"), "Lena", "Hinweis")
+            eq(Stub.PendingTimers(), 0, "danach nichts mehr eingeplant")
+        end)
+        _G.GetGuildRosterInfo = orig
+        if not ok then error(err, 0) end
+    end)
+end)
+
+test("1.5.1: eigener Charakter fehlt in der Gildenliste (alte Liste nach Gildenwechsel): nicht aufloesen", function()
+    WithTx({ "Krutolo Zitterhand" }, function()
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand" }, true)
+        local g = LoadSession({ ["Kleinkrut"] = "Krutolo Zitterhand" }, 6)
+        local runs = DB.altState.runs
+        RosterEvent()
+        Stub.Advance(10)
+        eq(DB.altState.runs, runs, "kein Versuch")
+        eq(AltsText(g), "Kleinkrut=Krutolo Zitterhand", "nichts aufgeloest")
+        eq(Stub.PendingTimers(), 0, "kein Dauer-Timer, wartet aufs naechste Ereignis")
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand" })
+        RosterEvent()
+        eq(AltsText(g), "Kleinkrut Zitterhand=Krutolo Zitterhand", "mit eigenem Charakter aufgeloest")
+    end)
+end)
+
+test("1.5.1: jede Aufloesung wird genannt, auch in spaeteren Durchgaengen nach dem Hinweis", function()
+    WithTx({ "Krutolo Zitterhand" }, function()
+        Stub.roster = RawRoster({ "Krutolo Zitterhand" })
+        local g = LoadSession({ ["Kleinkrut"] = "Krutolo", ["Geistling"] = "Krutolo" }, 5)
+        RosterEvent()
+        eq(Printed("CORE_ALTS_UNMATCHED"), "Geistling, Kleinkrut", "erster Hinweis")
+        -- der Main "Krutolo" wurde voll: auch das ist eine Umstellung und wird genannt
+        eq(Printed("CORE_ALTS_RESOLVED"), "Geistling" .. ARROW .. "Krutolo Zitterhand; Kleinkrut" .. ARROW .. "Krutolo Zitterhand",
+            "Main-Umstellung genannt")
+        Stub.printed = {}
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand" })
+        RosterEvent()
+        eq(Printed("CORE_ALTS_RESOLVED"), "Kleinkrut Zitterhand" .. ARROW .. "Krutolo Zitterhand", "spaeter nachgeholt und genannt")
+        eq(Printed("CORE_ALTS_UNMATCHED"), nil, "offener Hinweis nicht wiederholt")
+        Stub.printed = {}
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand", "Mara Funkenflug" })
+        RosterEvent()
+        eq(#Stub.printed, 0, "nichts doppelt genannt")
+        eq(AltsText(g), "Geistling=Krutolo Zitterhand;Kleinkrut Zitterhand=Krutolo Zitterhand", "Endstand")
+    end)
+end)
+
+test("1.5.1: viele Aufloesungen auf mehrere Zeilen verteilt, ohne |", function()
+    WithTx({ "Krutolo Zitterhand" }, function()
+        local alts, names = {}, { "Krutolo Zitterhand" }
+        for _, v in ipairs({ "Aaron", "Bert", "Carla", "Dana", "Emil", "Frida" }) do
+            alts[v] = "Krutolo Zitterhand"
+            names[#names + 1] = v .. " Zitterhand"
+        end
+        Stub.roster = RawRoster(names)
+        LoadSession(alts, 6)
+        RosterEvent()
+        local head = GrindkeepLocale["CORE_ALTS_RESOLVED"]:match("^(.-)%%s")
+        local lines = {}
+        for _, l in ipairs(Stub.printed) do
+            if l:find(head, 1, true) then lines[#lines + 1] = l end
+        end
+        eq(#lines, 2, "zwei Zeilen")
+        truthy(lines[1]:find("Emil Zitterhand" .. ARROW .. "Krutolo Zitterhand", 1, true), "erste Zeile mit fuenf")
+        truthy(lines[2]:find("Frida Zitterhand" .. ARROW .. "Krutolo Zitterhand", 1, true), "zweite Zeile")
+        for _, l in ipairs(lines) do
+            local body = l:gsub("^|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "", 1)
+            eq(body:find("|", 1, true), nil, "kein | im Text")
+        end
+    end)
+end)
+
+test("1.5.1: einmal nicht eindeutig bleibt Handarbeit, auch nach Austritt und in spaeteren Sitzungen", function()
+    WithTx({ "Krutolo Zitterhand" }, function()
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Lena Graumähne", "Lena Funke" })
+        local g = LoadSession({ ["Lena"] = "Krutolo Zitterhand" }, 6)
+        RosterEvent()
+        eq(Printed("CORE_ALTS_AMBIGUOUS"), "Lena", "nicht eindeutig")
+        eq(g.unclearShortAlts and g.unclearShortAlts["Lena"], true, "dauerhaft gemerkt")
+        Stub.printed = {}
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Lena Graumähne" }) -- Lena Funke tritt aus
+        RosterEvent()
+        eq(AltsText(g), "Lena=Krutolo Zitterhand", "nicht still Lena Graumähne")
+        eq(Printed("CORE_ALTS_RESOLVED"), nil, "keine Aufloesung")
+        -- neue Sitzung: Merker bleibt, Hinweis wieder
+        LoadSession(g.alts, 6, true)
+        RosterEvent()
+        eq(AltsText(g), "Lena=Krutolo Zitterhand", "auch in der naechsten Sitzung")
+        eq(Printed("CORE_ALTS_AMBIGUOUS"), "Lena", "weiter im Hinweis")
+        -- von Hand bereinigt: Merker weg
+        SlashCmdList.GRINDKEEP("alt Lena Funke = Krutolo Zitterhand")
+        eq(g.unclearShortAlts and g.unclearShortAlts["Lena"], true, "Kurzname steht noch: Merker bleibt")
+        SlashCmdList.GRINDKEEP("unalt Lena")
+        eq(g.unclearShortAlts, nil, "Merker weg")
+        eq(AltsText(g), "Lena Funke=Krutolo Zitterhand", "Endstand")
+    end)
+end)
+
+test("1.5.1: Kurzname als Main laesst sich mit den Befehlen berichtigen", function()
+    WithTx({ "Krutolo Zitterhand" }, function()
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Rolf Eisenfaust", "Tobi Altmann" })
+        local g = LoadSession({ ["Rolf"] = "Ohneort", ["Tobi"] = "Ohneort" }, 6)
+        RosterEvent()
+        eq(AltsText(g), "Rolf Eisenfaust=Ohneort;Tobi Altmann=Ohneort", "Main bleibt Kurzname")
+        eq(Printed("CORE_ALTS_UNMATCHED"), "Ohneort", "Main genannt")
+        SlashCmdList.GRINDKEEP("alt Rolf Eisenfaust = Krutolo Zitterhand")
+        SlashCmdList.GRINDKEEP("unalt Tobi Altmann")
+        eq(AltsText(g), "Rolf Eisenfaust=Krutolo Zitterhand", "berichtigt, Kurzname weg")
+        eq(DB.ShortAltsOpen(), false, "nichts mehr offen")
+    end)
+end)
+
+test("1.5.1: Gildenwechsel in der Sitzung, alte Gildenliste steht noch (eigener Charakter darin): nicht aufloesen", function()
+    local otherKey = "Zweite Gilde-" .. Stub.realm
+    local savedInfo = _G.GetGuildInfo
+    local ok, err = pcall(function()
+        GrindkeepDB.guilds[otherKey] = nil
+        local other = DB.EnsureGuildData(otherKey)
+        other.alts = { ["Kleinkrut"] = "Zoltan Schattenfell" }
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand" })
+        LoadSession({ ["Geistling"] = "Krutolo Zitterhand" }, 6)
+        RosterEvent()
+        _G.GetGuildInfo = function() return "Zweite Gilde", "Mitglied", 3, nil end
+        RosterEvent() -- Ereignis, aber noch die Liste der ersten Gilde
+        Stub.Advance(10)
+        eq(AltsText(other), "Kleinkrut=Zoltan Schattenfell", "nicht mit der alten Liste aufgeloest")
+        Stub.roster = RawRoster({ "Zoltan Schattenfell", "Kleinkrut Grauhaar" })
+        RosterEvent()
+        eq(AltsText(other), "Kleinkrut Grauhaar=Zoltan Schattenfell", "mit der neuen Liste aufgeloest")
+    end)
+    _G.GetGuildInfo = savedInfo
+    GrindkeepDB.guilds[otherKey] = nil
+    DB.GetGuildData().alts = {}
+    Stub.roster = fullRoster
+    if not ok then error(err, 0) end
+end)
+
+test("1.5.1: Gildenwechsel in der Sitzung: neue Gilde bekommt ihren eigenen Hinweis", function()
+    local otherKey = "Zweite Gilde-" .. Stub.realm
+    local savedInfo = _G.GetGuildInfo
+    local ok, err = pcall(function()
+        GrindkeepDB.guilds[otherKey] = nil
+        local other = DB.EnsureGuildData(otherKey)
+        other.alts = { ["Nebel"] = "Zoltan Schattenfell" }
+        Stub.roster = WithRoster()
+        LoadSession({ ["Geistling"] = "Krutolo Zitterhand" }, 6)
+        RosterEvent()
+        eq(Printed("CORE_ALTS_UNMATCHED"), "Geistling", "Hinweis erste Gilde")
+        Stub.printed = {}
+        _G.GetGuildInfo = function() return "Zweite Gilde", "Mitglied", 3, nil end
+        Stub.Fire("PLAYER_GUILD_UPDATE", "player") -- die alte Gildenliste steht noch im Spiel
+        Stub.roster = RawRoster({ "Zoltan Schattenfell" })
+        RosterEvent()
+        eq(Printed("CORE_ALTS_UNMATCHED"), "Nebel", "eigener Hinweis der zweiten Gilde")
+    end)
+    _G.GetGuildInfo = savedInfo
+    GrindkeepDB.guilds[otherKey] = nil
+    DB.GetGuildData().alts = {}
+    Stub.roster = fullRoster
+    if not ok then error(err, 0) end
 end)
 
 test("1.5.1: nichts offen - Gildenlisten-Ereignisse loesen keine Arbeit aus", function()
@@ -579,10 +771,12 @@ end)
 
 test("1.5.1: Namen ohne Leerzeichen ueberall (Retail): kein Hinweis, danach Ruhe", function()
     local g = DB.GetGuildData()
-    local savedTx, savedLoot = g.transactions, g.loot
+    local savedTx, savedLoot, savedMe = g.transactions, g.loot, Stub.playerName
     g.transactions, g.loot = {}, {}
+    Stub.playerName = "Bobcation"
     local ok, err = pcall(function()
-        Stub.roster = { { name = "Twinky-" .. Stub.realm, rank = 1 }, { name = "Mainy-" .. Stub.realm, rank = 1 } }
+        Stub.roster = { { name = "Twinky-" .. Stub.realm, rank = 1 }, { name = "Mainy-" .. Stub.realm, rank = 1 },
+            { name = rosterName(Stub.playerName), rank = 0 } }
         LoadSession({ ["Twinky"] = "Mainy" }, 6)
         local before = DB.altState.runs
         RosterEvent()
@@ -592,11 +786,12 @@ test("1.5.1: Namen ohne Leerzeichen ueberall (Retail): kein Hinweis, danach Ruhe
         eq(Printed("CORE_ALTS_UNMATCHED"), nil, "kein Hinweis")
         eq(Printed("CORE_ALTS_AMBIGUOUS"), nil, "kein Hinweis")
         eq(DB.GetMain("Twinky"), "Mainy", "Zuordnung unveraendert")
-        Stub.roster = { { name = "Twinky-" .. Stub.realm, rank = 1 } }
+        Stub.roster = { { name = "Twinky-" .. Stub.realm, rank = 1 }, { name = rosterName(Stub.playerName), rank = 0 } }
         RosterEvent(5)
         eq(DB.altState.runs, runs, "kein weiterer Versuch")
     end)
     g.transactions, g.loot = savedTx, savedLoot
+    Stub.playerName = savedMe
     DB.RebuildSummaries(g)
     g.alts = {}
     Stub.roster = fullRoster

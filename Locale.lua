@@ -1178,6 +1178,11 @@ local STRINGS = {
         enUS = "Twink links now use full names (first and last name). Not unique, please check and reassign if needed: %s",
         deDE = "Twink-Zuordnungen nutzen jetzt volle Namen (Vor- und Nachname). Nicht eindeutig, bitte prüfen und ggf. neu zuordnen: %s",
     },
+    -- seit 1.5.1: jede Zuordnung, die Grindkeep selbst aus 1.4.1 nachholt
+    CORE_ALTS_RESOLVED = {
+        enUS = "Alt links from 1.4.1 restored, please check briefly: %s",
+        deDE = "Twink-Zuordnungen aus 1.4.1 nachgeholt, bitte kurz prüfen: %s",
+    },
     -- seit 1.5.1: Kurzname aus 1.4.1 nirgends gefunden (Gildenliste, Bank, Loot)
     CORE_ALTS_UNMATCHED = {
         enUS = "Alt link without a match in guild roster and bank, please check: %s",

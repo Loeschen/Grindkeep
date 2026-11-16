@@ -2088,11 +2088,24 @@ end
 -- Abfrage eines Merkers. Mit dem Einlesen der Gildenbank hat das nichts zu
 -- tun.
 local ALT_RETRY_SECONDS = 2
+local ALT_REPORT_PER_LINE = 5
 local altRetryPending = false
 local SafeRetryShortAlts
 local function RetryShortAlts()
     DB.altState.changed = false
-    local ambiguous, missing = DB.ResolveShortAlts()
+    local ambiguous, missing, resolved = DB.ResolveShortAlts()
+    -- Jede Zuordnung, die Grindkeep selbst nachgeholt hat, nennen (nie
+    -- still); bei vielen auf mehrere Zeilen verteilt
+    if resolved and #resolved > 0 then
+        local parts = {}
+        for i, e in ipairs(resolved) do
+            table.insert(parts, e[1] .. " \226\134\146 " .. e[2])
+            if #parts == ALT_REPORT_PER_LINE or i == #resolved then
+                Print(string.format(L["CORE_ALTS_RESOLVED"], table.concat(parts, "; ")))
+                parts = {}
+            end
+        end
+    end
     if ambiguous and #ambiguous > 0 then
         Print(string.format(L["CORE_ALTS_AMBIGUOUS"], table.concat(ambiguous, ", ")))
     end
@@ -2121,7 +2134,14 @@ SafeRetryShortAlts = function()
 end
 local altFrame = CreateFrame("Frame")
 altFrame:RegisterEvent("GUILD_ROSTER_UPDATE")
-altFrame:SetScript("OnEvent", function()
+-- Gildenwechsel frueh bemerken, solange noch die alte Gildenliste im Spiel
+-- steht (Database.ShortAltsOpen merkt sie sich und verwendet sie nicht)
+altFrame:RegisterEvent("PLAYER_GUILD_UPDATE")
+altFrame:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_GUILD_UPDATE" then
+        DB.ShortAltsOpen()
+        return
+    end
     if altRetryPending or not DB.ShortAltsOpen() then return end
     ScheduleShortAlts()
 end)
