@@ -552,7 +552,7 @@ local function BuildWeb()
             return { "" }
         end
     end
-    local ok, code, counts, label = pcall(WebExport.BuildCode, state.webRange == "all" and "alles" or nil)
+    local ok, code, counts, label = pcall(WebExport.BuildCode, state.webRange == "all" and "alles" or nil, result)
     if not ok or not code then
         explain:SetText(L["WEB_NO_GUILD"])
         return { "" }

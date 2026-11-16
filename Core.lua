@@ -795,11 +795,16 @@ end
 --   lost[tab]       = true: der Client hielt den Inhalt nicht im Speicher
 --   sigAtLog[tab]   = Inhalt beim Absenden der letzten Log-Abfrage
 --   moneyAtLog      = Kontostand beim Absenden der letzten Geld-Log-Abfrage
---   answeredAt[key] = Zeit der letzten frischen Antwort ("inv:3", "log:3", "moneylog")
+--   answeredAt[key] = Zeit der letzten frischen Antwort ("inv:3", "log:3", "moneylog"),
+--                     gesetzt erst, wenn die Antwort verarbeitet ist
+--   storedAt[tab]   = Zeit, zu der der Inhalt dieses Fachs aus dem
+--                     Client-Speicher in den Speicherstand geschrieben wurde
+--                     (daraus baut der Export S und P)
 local visit
 local lateOwed -- [Art] = { Zeitpunkte }: noch erwartete verspaetete Antworten
 local function ResetVisit()
-    visit = { cacheValid = {}, stepRead = {}, lost = {}, sigAtLog = {}, answeredAt = {}, lastMoney = CurrentMoney() }
+    visit = { cacheValid = {}, stepRead = {}, lost = {}, sigAtLog = {}, answeredAt = {}, storedAt = {},
+              lastMoney = CurrentMoney() }
     lateOwed = { BAG = {}, LOG = {} }
 end
 ResetVisit()
@@ -866,7 +871,7 @@ local function SnapshotFromMemory(atRunEnd, force)
     local tabs, numTabs, names = ViewableTabs()
     local accum, tabNames = {}, {}
     local layout = { tabCount = numTabs, names = names, read = {}, slots = {} }
-    local carry, anyValid, unresolved = {}, false, 0
+    local carry, anyValid, unresolved, fromMemory = {}, false, 0, {}
     for _, t in ipairs(tabs) do
         local mem
         if visit.cacheValid[t] then
@@ -879,6 +884,7 @@ local function SnapshotFromMemory(atRunEnd, force)
         end
         if mem then
             anyValid = true
+            fromMemory[#fromMemory + 1] = t
             if names[t] and names[t] ~= "" then tabNames[t] = names[t] end
             for itemID, e in pairs(mem.items) do
                 local a = accum[itemID]
@@ -923,7 +929,10 @@ local function SnapshotFromMemory(atRunEnd, force)
             end
         end
     end
-    DB.SetInventorySnapshot(accum, tabNames, layout)
+    if DB.SetInventorySnapshot(accum, tabNames, layout) then
+        local now = Clock()
+        for _, t in ipairs(fromMemory) do visit.storedAt[t] = now end
+    end
 
     local total = 0
     for _ in pairs(accum) do total = total + 1 end
@@ -1097,7 +1106,6 @@ ProcessStep = function(fresh)
     if not step then return end
     local key = StepKey(step)
     if fresh then
-        visit.answeredAt[key] = r.answeredAt
         r.maxLat = math.max(r.maxLat, r.answeredAt - r.sentAt)
     else
         r.timedOut[key] = true
@@ -1113,6 +1121,9 @@ ProcessStep = function(fresh)
     else
         r.newEntries = r.newEntries + ProcessMoneyLog(fresh)
     end
+    -- Erst jetzt als frisch beantwortet merken: bricht die Verarbeitung mit
+    -- einem Fehler ab, gilt die Antwort nicht als gelesen.
+    if fresh then visit.answeredAt[key] = r.answeredAt end
     r.noQuery = nil
     r.pos = r.pos + 1
     StartStep()
@@ -1218,6 +1229,11 @@ local function OnBankEvent(kind)
         if ReadBankMoney() then visit.lastMoney = CurrentMoney() end
     end
     if probe then
+        -- verspaetete Antwort eines Einlesens vor der Probe: nicht mitzaehlen
+        if kind ~= "MONEY" and ConsumeLate(kind, now) then
+            if kind ~= "LOG" then pendingTrigger = true end
+            return
+        end
         if ProbeOnEvent then ProbeOnEvent(kind) end
         if kind ~= "LOG" then pendingTrigger = true end
         return
@@ -1411,18 +1427,43 @@ CompleteRefresh = function(reason)
     local rf = refresh
     if not rf then return end
     refresh = nil
+    -- Endet der Export vor dem letzten Abgleich (Zeitlimit, Fehler), ist eine
+    -- schon gekommene Antwort zwar im Client-Speicher, aber noch nicht im
+    -- Speicherstand, aus dem der Export S und P baut: bei offener Bank jetzt
+    -- noch einmal aus dem Speicher lesen und speichern.
+    local function answered(t)
+        local at = visit.answeredAt["inv:" .. t]
+        return at ~= nil and at >= rf.startedAt and not rf.stale["inv:" .. t]
+    end
+    if IsBankOpen() then
+        for _, t in ipairs(rf.tabs) do
+            if answered(t) and (visit.storedAt[t] or -1) < visit.answeredAt["inv:" .. t] then
+                pcall(SnapshotFromMemory, true)
+                break
+            end
+        end
+    end
     -- Frisch ist nur, was NACH dem Start dieses Exports beantwortet wurde
-    -- und sich danach nicht mehr geaendert hat.
+    -- und sich danach nicht mehr geaendert hat; beim Inhalt eines Fachs
+    -- muss dazu der Speicherstand NACH dieser Antwort geschrieben sein.
     local fresh = {}
     local function check(key)
         local at = visit.answeredAt[key]
         fresh[key] = at ~= nil and at >= rf.startedAt and not rf.stale[key]
     end
-    for _, t in ipairs(rf.tabs) do check("inv:" .. t); check("log:" .. t) end
+    local staleTabs = {}
+    for _, t in ipairs(rf.tabs) do
+        check("inv:" .. t); check("log:" .. t)
+        if fresh["inv:" .. t] and (visit.storedAt[t] or -1) < visit.answeredAt["inv:" .. t] then
+            fresh["inv:" .. t] = false
+        end
+        -- Nicht frisch gelesener Inhalt: keine (alten) Plaetze fuer dieses Fach
+        if not fresh["inv:" .. t] then staleTabs[t] = true end
+    end
     check("moneylog")
     -- Kontostand: bei offener Bank haelt der Client ihn aktuell
     if IsBankOpen() and ReadBankMoney() then fresh.money = true end
-    local result = { reason = reason, missing = MissingParts(rf.tabs, fresh) }
+    local result = { reason = reason, missing = MissingParts(rf.tabs, fresh), staleTabs = staleTabs }
     result.complete = #result.missing == 0
     if result.complete and reason == "done" then lastFresh = { at = Clock(), result = result } end
     local waiters = rf.waiters
@@ -1535,6 +1576,12 @@ _G.GrindkeepScanner = {
     RefreshForExport = RefreshForExport,
     IsRefreshing = function() return refresh ~= nil end,
     IsBusy = function() return run ~= nil or probe ~= nil end,
+    -- Aktuelle Fachnamen aus dem Spiel bei offener Bank (keine Abfrage), sonst nil
+    LiveTabNames = function()
+        if not IsBankOpen() then return nil end
+        local _, _, names = ViewableTabs()
+        return names
+    end,
     StoredAge = StoredAge,
     RefreshLimit = RefreshLimit,
     SetProgressListener = function(key, fn) progressListeners[key] = fn end,
@@ -1938,6 +1985,10 @@ end
 -- der Client den Inhalt eines Fachs behaelt, nachdem ein anderes abgefragt
 -- wurde. Der Befehl fragt bei offener Bank einmal alles an (je Abfrage
 -- PROBE_WINDOW Sekunden Ereignisse zaehlen) und gibt das kurz im Chat aus.
+-- Kommt die Antwort einer Abfrage nicht in ihrem Fenster, zaehlt das erste
+-- spaetere Ereignis derselben Art als ihre verspaetete Antwort ("spaet nach
+-- n s"), nicht als Antwort der naechsten Abfrage; steht danach noch eine
+-- Antwort aus, wartet die Probe am Ende ein Fenster laenger.
 -- ============================================================
 local function Tenths(sec)
     return (string.format("%.1f", sec):gsub("%.", L["CORE_PROBE_DECIMAL"]))
@@ -1950,6 +2001,19 @@ local function ProbeEvents(list)
     return string.format(L["CORE_PROBE_EVENTS"], #list, table.concat(parts, "/") .. (#list > 3 and "/..." or ""))
 end
 
+-- Ereignisse der eigenen Art einer Abfrage (Inhalt: BAGSLOTS_CHANGED,
+-- Log: LOG_UPDATE), mit Hinweis, wenn in ihrem Fenster keine kam
+local function ProbeOwn(q)
+    local list = q.kind == "tab" and q.bag or q.log
+    if #list > 0 then return ProbeEvents(list) end
+    if q.late then return string.format(L["CORE_PROBE_LATE"], PROBE_WINDOW, Tenths(q.late)) end
+    return string.format(L["CORE_PROBE_NONE"], PROBE_WINDOW)
+end
+
+local function ProbeKind(q)
+    return q.kind == "tab" and "BAG" or "LOG"
+end
+
 local ProbeFinish
 
 local function ProbeNext()
@@ -1958,17 +2022,32 @@ local function ProbeNext()
     local q = p.queries[p.pos]
     p.current = q
     if not q then
+        if not p.finalUntil and (#p.owed.BAG > 0 or #p.owed.LOG > 0) then
+            -- noch ausstehende Antworten: ein Fenster laenger warten
+            p.finalUntil = Clock() + PROBE_WINDOW
+            return
+        end
         ProbeFinish()
         return
     end
     q.bag, q.log = {}, {}
     q.sentAt = Clock()
     q.untilAt = q.sentAt + PROBE_WINDOW
-    if not FireStepQuery(q) then q.untilAt = q.sentAt end
+    q.fired = FireStepQuery(q)
+    if not q.fired then q.untilAt = q.sentAt end
 end
 
 ProbeOnEvent = function(kind)
-    local q = probe and probe.current
+    local p = probe
+    if not p then return end
+    local owed = p.owed[kind]
+    if owed and owed[1] then
+        -- verspaetete Antwort einer frueheren Abfrage, nicht dieser
+        local old = table.remove(owed, 1)
+        old.late = Clock() - old.sentAt
+        return
+    end
+    local q = p.current
     if not q then return end
     local dt = Clock() - q.sentAt
     if kind == "BAG" then table.insert(q.bag, dt)
@@ -1976,11 +2055,16 @@ ProbeOnEvent = function(kind)
 end
 
 ProbeTick = function(now)
-    local q = probe and probe.current
+    local p = probe
+    local q = p and p.current
     if q and now >= q.untilAt then
         -- Fach 1 direkt nach seiner eigenen Abfrage merken (Vergleich am Ende)
-        if q.kind == "tab" and q.tab == 1 then probe.tab1After = ReadTabMemory(1) end
+        if q.kind == "tab" and q.tab == 1 then p.tab1After = ReadTabMemory(1) end
+        local own = q.kind == "tab" and q.bag or q.log
+        if q.fired and #own == 0 then table.insert(p.owed[ProbeKind(q)], q) end
         ProbeNext()
+    elseif p and not q and p.finalUntil and now >= p.finalUntil then
+        ProbeFinish()
     end
 end
 
@@ -1992,6 +2076,11 @@ end
 ProbeFinish = function()
     local p = probe
     probe = nil
+    -- Was jetzt noch aussteht, zaehlt spaeter nicht als Antwort einer
+    -- Abfrage des Einlesens
+    for kind, list in pairs(p.owed) do
+        for _ = 1, #list do AddLate(kind) end
+    end
     local yes, no = L["CORE_NAMES_YES"], L["CORE_NAMES_NO"]
     local view = {}
     for t = 1, p.numTabs do
@@ -2013,13 +2102,13 @@ ProbeFinish = function()
         if e then
             local inv, log = e.tab, e.log
             Print(string.format(L["CORE_PROBE_TAB"], t,
-                inv and ProbeEvents(inv.bag) or "-", inv and ProbeEvents(inv.log) or "-",
-                log and ProbeEvents(log.log) or "-", log and ProbeEvents(log.bag) or "-"))
+                inv and ProbeOwn(inv) or "-", inv and ProbeEvents(inv.log) or "-",
+                log and ProbeOwn(log) or "-", log and ProbeEvents(log.bag) or "-"))
         end
     end
     local m = CurrentMoney()
     Print(string.format(L["CORE_PROBE_MONEY"],
-        money and ProbeEvents(money.log) or "-", money and ProbeEvents(money.bag) or "-",
+        money and ProbeOwn(money) or "-", money and ProbeEvents(money.bag) or "-",
         m and FormatGold(m) or "?", moneyEventRegistered and yes or no, moneyEvents))
     -- Lage der Plaetze: die ersten fuenf belegten Plaetze von Fach 1
     local mem = ReadTabMemory(1)
@@ -2054,7 +2143,7 @@ local function StartProbe()
         return
     end
     local tabs, numTabs = ViewableTabs()
-    local p = { queries = {}, pos = 0, numTabs = numTabs, viewable = {} }
+    local p = { queries = {}, pos = 0, numTabs = numTabs, viewable = {}, owed = { BAG = {}, LOG = {} } }
     for _, t in ipairs(tabs) do
         p.viewable[t] = true
         table.insert(p.queries, { kind = "tab", tab = t })

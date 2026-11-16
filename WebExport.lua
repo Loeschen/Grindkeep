@@ -26,7 +26,10 @@
          eines Fachs mit sichtbar=1. Platz = Platznummer des Spiels
          (GetGuildBankItemInfo(tab, slot)), im Raster spaltenweise: Spalte =
          (Platz-1) div 7, Zeile = (Platz-1) mod 7. Ohne vollstaendig gelesenes
-         Fach gar keine F/P-Zeilen. Zaehlen nicht in E.
+         Fach gar keine F/P-Zeilen. Zaehlen nicht in E. Bei einem Export mit
+         frischem Einlesen hat ein Fach, dessen Inhalt nicht frisch gelesen
+         und gespeichert wurde, sichtbar=0 (keine alten Plaetze). Der Fachname
+         kommt bei offener Bank immer aktuell aus dem Spiel.
       E  AnzahlT  AnzahlS  AnzahlC
     Reihenfolge: H, T..., S..., C..., I..., F..., P..., E (E immer zuletzt).
     Zeiten: Unix-Sekunden (Serverzeit). Fehlende Zahlen: 0. Spielernamen roh,
@@ -138,8 +141,10 @@ function WebExport.Adler32(s)
 end
 
 -- Baut die Nutzlast. mode: nil = seit dem letzten Export, "alles"/"all" = alles,
--- Zahl = die letzten n Tage. Rueckgabe: payload, Zaehler, Beschreibung, sinceTs
-function WebExport.BuildPayload(mode)
+-- Zahl = die letzten n Tage. result: Ergebnis des Frisch-Einlesens (siehe
+-- Core.lua, CompleteRefresh) oder nil. Rueckgabe: payload, Zaehler,
+-- Beschreibung, sinceTs
+function WebExport.BuildPayload(mode, result)
     local g = DB.GetGuildData()
     if not g then return nil end
     local now = DB.Now()
@@ -190,6 +195,17 @@ function WebExport.BuildPayload(mode)
     -- auf einem Platz muss auch im Bestand (S) stehen, die Webseite nimmt
     -- Name und Symbol von dort.
     local layout = DB.GetBankLayout and DB.GetBankLayout()
+    -- Faecher, deren Inhalt bei diesem Export nicht frisch gelesen und
+    -- gespeichert wurde: sichtbar=0, keine alten Plaetze. Fachnamen bei
+    -- offener Bank immer aktuell aus dem Spiel (GetGuildBankTabInfo ist keine
+    -- Server-Abfrage), auch wenn der Inhalt von einem frueheren Lesen stammt.
+    local stale = result and type(result.staleTabs) == "table" and result.staleTabs or {}
+    local S = _G.GrindkeepScanner
+    local live = S and S.LiveTabNames and S.LiveTabNames()
+    for _, tab in ipairs(layout or {}) do
+        if stale[tab.tab] then tab.visible = false end
+        if live and type(live[tab.tab]) == "string" then tab.name = live[tab.tab] end
+    end
     local slotTotals, slotOrder = {}, {}
     for _, tab in ipairs(layout or {}) do
         if tab.visible then
@@ -291,8 +307,8 @@ function WebExport.BuildPayload(mode)
     return table.concat(lines, "\n"), { t = nT, s = nS, c = nC, f = layout and #layout or 0 }, label, sinceTs
 end
 
-function WebExport.BuildCode(mode)
-    local payload, counts, label, sinceTs = WebExport.BuildPayload(mode)
+function WebExport.BuildCode(mode, result)
+    local payload, counts, label, sinceTs = WebExport.BuildPayload(mode, result)
     if not payload then return nil end
     local enc = _G.GrindkeepComm and _G.GrindkeepComm._Base64Encode
     if not enc then return nil end
@@ -332,7 +348,7 @@ function WebExport.StatusNote(result)
 end
 
 local function ShowNow(mode, result)
-    local code, counts, label = WebExport.BuildCode(mode)
+    local code, counts, label = WebExport.BuildCode(mode, result)
     if not code then
         Print(L["WEB_NO_GUILD"])
         return

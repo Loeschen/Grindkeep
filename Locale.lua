@@ -667,6 +667,8 @@ local STRINGS = {
     },
     CORE_PROBE_DECIMAL = { enUS = ".", deDE = "," },
     CORE_PROBE_EVENTS = { enUS = "%dx (after %s s)", deDE = "%dx (nach %s s)" },
+    CORE_PROBE_LATE = { enUS = "0x within %d s, late after %s s", deDE = "0x in %d s, spät nach %s s" },
+    CORE_PROBE_NONE = { enUS = "0x within %d s, no answer later either", deDE = "0x in %d s, auch später keine Antwort" },
     CORE_PROBE_START = {
         enUS = "Bank probe: %d queries one after another, takes about %d seconds. Please keep the guild bank open …",
         deDE = "Bankprobe: %d Abfragen nacheinander, dauert etwa %d Sekunden. Bitte die Gildenbank offen lassen …",

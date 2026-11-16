@@ -857,7 +857,10 @@ test("Eine Einzahlung zu beliebigem Zeitpunkt: im Bestand und im Log, wenige Abf
     for _, lat in ipairs({ 0.2, 2.5 }) do
         for _, at in ipairs({ 0.3, 0.8, 1.4, 1.8, 2.3, 2.8, 3.5, "e0.1", "e0.9", "e1.1", "e5" }) do
             n = n + 1
-            Server({ lat = lat })
+            -- cache = true: das Log sieht der Client erst mit der Antwort auf
+            -- eine neue Abfrage (sonst faende der letzte Abgleich die
+            -- Einzahlung auch ohne Nachholen)
+            Server({ lat = lat, cache = true })
             Stub.ResetQueries()
             Stub.Fire("GUILDBANKFRAME_OPENED")
             local label = "lat=" .. lat .. " t=" .. at
@@ -918,6 +921,7 @@ test("Entprellen: fuenf Ereignisse kurz hintereinander -> ein Nachlesen, ohne Ae
 end)
 
 test("Ereignis waehrend eines eigenen Einlesens wird vorgemerkt und genau einmal nachgeholt", function()
+    Server({ lat = 0.1, cache = true })
     OpenBank()
     Stub.ResetQueries()
     SlashCmdList.GRINDKEEP("scan") -- volles Einlesen von Hand
@@ -933,8 +937,48 @@ test("Ereignis waehrend eines eigenen Einlesens wird vorgemerkt und genau einmal
     truthy(#Stub.queries - n <= 1, "hoechstens eine Abfrage nachgeholt")
     Stub.Advance(60)
     truthy(#Stub.queries - n <= 1, "danach Ruhe")
+    truthy(DB.GetInventoryCount(2589) >= 8, "Einzahlung im Bestand")
     Stub.bank.slots[1][31] = nil
     CloseBank()
+    Server()
+end)
+
+test("Einzahlung waehrend eines Exports: danach im Bestand und im Log, Code ehrlich", function()
+    -- Zwischenspeicher wie im Spiel: das Log kennt der Client erst mit der
+    -- Antwort. Eingezahlt wird zu verschiedenen Zeitpunkten nach dem Start
+    -- des Exports (Inhalt, Logs, Geld-Log, letzter Abgleich).
+    local n = 0
+    for _, lat in ipairs({ 0.2, 1.0 }) do
+        for _, at in ipairs({ 0.1, 0.4, 0.9, 1.5, 2.1, 2.7, 3.4, 4.5 }) do
+            n = n + 1
+            Server({ lat = lat, cache = true })
+            OpenBank()
+            HideWindow()
+            Stub.printed = {}
+            local label = "lat=" .. lat .. " t=" .. at
+            SlashCmdList.GRINDKEEP("webseite alles")
+            Stub.Advance(at)
+            local codeBefore = WindowCode() ~= nil -- Code schon fertig: Einzahlung kam danach
+            local count = 300 + n
+            DepositItem(2, 61, 4306, count)
+            DepositGold(count)
+            Stub.Advance(120)
+            eq(txCount(4306, count), 1, "Einzahlung im Log, " .. label)
+            eq(goldCount(count), 1, "Gold im Log, " .. label)
+            eq(DB.GetInventoryCount(4306) >= count, true, "Einzahlung im Bestand, " .. label)
+            local code = WindowCode()
+            truthy(code, "Code, " .. label)
+            local rows = rowsOf(decodeCode(code))
+            local inCode = hasRow(rows, "P", "2", "61", "4306", tostring(count))
+            if not codeBefore then
+                truthy(inCode or not printedHas(T("WEB_FRESH_OK")), "Einzahlung im Code oder ehrlicher Hinweis, " .. label)
+            end
+            CloseBank()
+            Stub.bank.slots[2][61] = nil
+            Stub.Advance(1)
+        end
+    end
+    Server()
 end)
 
 test("Nach dem Schliessen kein Nachlesen mehr", function()
@@ -1052,6 +1096,188 @@ test("Verspaetete Antwort zaehlt nicht fuer die naechste Abfrage", function()
     Stub.Advance(1)
 end)
 
+local function prow(rows, kind)
+    local t = {}
+    for _, r in ipairs(rows) do if r[1] == kind then t[#t + 1] = r end end
+    return t
+end
+
+-- Liste "Nicht frisch gelesen: ..." aus einem Hinweis (Menge der Teile)
+local function missingOf(note)
+    local set = {}
+    if not note then return set end
+    for _, key in ipairs({ "WEB_FRESH_TIMEOUT", "WEB_FRESH_CLOSED", "WEB_FRESH_FAILED" }) do
+        local head = Head(key)
+        local i = note:find(head, 1, true)
+        if i then
+            local list = note:sub(i + #head):match("^(.-)%. ") or ""
+            for part in (list .. ", "):gmatch("(.-), ") do set[part] = true end
+        end
+    end
+    return set
+end
+local function freshNote()
+    for _, key in ipairs({ "WEB_FRESH_TIMEOUT", "WEB_FRESH_CLOSED", "WEB_FRESH_FAILED" }) do
+        local l = printedLine(Head(key))
+        if l then return l end
+    end
+    return printedLine(T("WEB_FRESH_OK"))
+end
+-- Gilt der Inhalt von Fach t laut Hinweis als frisch? Dann muss der Code den
+-- neuen Inhalt haben; sonst hat das Fach sichtbar=0 und keine P-Zeilen.
+local function checkTabHonest(rows, note, t, slot, id, count, label)
+    local miss = missingOf(note)
+    local listed = miss[string.format(T("REFRESH_PART_TABITEMS"), t)] or miss[string.format(T("REFRESH_PART_TAB"), t)]
+    local F = prow(rows, "F")
+    local f = F[t]
+    if listed then
+        truthy(f and f[4] == "0" and f[5] == "0", "Fach " .. t .. " nicht frisch: sichtbar=0, " .. label)
+        for _, r in ipairs(prow(rows, "P")) do
+            truthy(r[2] ~= tostring(t), "keine alten Plaetze in Fach " .. t .. ", " .. label)
+        end
+    else
+        truthy(hasRow(rows, "S", tostring(id)), "frisch: S-Zeile des neuen Inhalts, " .. label .. " | " .. tostring(note))
+        truthy(hasRow(rows, "P", tostring(t), tostring(slot), tostring(id), tostring(count)),
+            "frisch: P-Zeile des neuen Inhalts, " .. label .. " | " .. tostring(note))
+    end
+    return listed
+end
+
+test("Export endet vor dem letzten Abgleich: Zeitlimit, Bank zu, Fehler - nie alter Inhalt als frisch", function()
+    local function prepare(lat)
+        Server({ lat = lat or 0.2, cache = true })
+        OpenBank()
+        -- neuer Inhalt in Fach 2 nur auf dem Server (Client erst mit der Antwort)
+        Stub.bank.slots[2][72] = { id = 4306, count = 17 }
+        HideWindow()
+        Stub.printed = {}
+    end
+    local function cleanup()
+        Stub.bank.slots[2][72] = nil
+        Server()
+        CloseBank()
+        Stub.Advance(Scanner.FRESH_REUSE_SECONDS + 1)
+    end
+
+    -- 1) Zeitlimit: ein Client, der im letzten Abgleich ununterbrochen
+    -- GUILDBANKLOG_UPDATE schickt; alle Antworten sind da, aber der Lauf
+    -- endet nicht vor dem Gesamtlimit
+    prepare(0.1)
+    local storm = false
+    local function tick()
+        if not storm then return end
+        Stub.Fire("GUILDBANKLOG_UPDATE")
+        C_Timer.After(0.1, tick)
+    end
+    local t0 = Stub.clock
+    SlashCmdList.GRINDKEEP("webseite alles")
+    while #Stub.queries < fullScanQueries() and Stub.clock - t0 < 30 do Stub.Advance(0.1) end
+    Stub.Advance(0.5) -- Geld-Log beantwortet, jetzt im letzten Abgleich
+    storm = true
+    tick()
+    while not WindowCode() and Stub.clock - t0 < 60 do Stub.Advance(0.1) end
+    local busy = Scanner.IsBusy()
+    storm = false
+    local code = WindowCode()
+    truthy(code, "Code nach dem Zeitlimit")
+    truthy(busy, "Code entstand, waehrend der Lauf noch lief (Weg Zeitlimit)")
+    local note = freshNote()
+    local listed = checkTabHonest(rowsOf(decodeCode(code)), note, 2, 72, 4306, 17, "Zeitlimit")
+    eq(listed, nil, "Zeitlimit: Antwort war da, also vor dem Code gespeichert")
+    SettleIdle()
+    cleanup()
+
+    -- 2) Bank geht zu, nachdem der Inhalt beider Faecher beantwortet ist
+    prepare(0.2)
+    SlashCmdList.GRINDKEEP("webseite alles")
+    while qcount("log") < 1 do Stub.Advance(0.1) end -- Inhalt beantwortet, Logs laufen
+    CloseBank()
+    Stub.Advance(0.1)
+    code = WindowCode()
+    truthy(code, "Code nach dem Schliessen")
+    note = printedLine(Head("WEB_FRESH_CLOSED"))
+    truthy(note, "Hinweis 'geschlossen'")
+    listed = checkTabHonest(rowsOf(decodeCode(code)), note, 2, 72, 4306, 17, "Bank zu")
+    truthy(listed, "Bank zu: Inhalt von Fach 2 als nicht frisch genannt: " .. tostring(note))
+    eq(printedCount(T("WEB_FRESH_OK")), 0, "nicht 'frisch'")
+    Stub.bank.slots[2][72] = nil
+    Server()
+    Stub.Advance(Scanner.RefreshLimit(fullScanQueries()) + 1)
+
+    -- 3a) Fehler mitten im Lauf (beim Lesen des Logs von Fach 1): das Log
+    -- gilt nicht als frisch, der schon beantwortete Inhalt wird gespeichert
+    prepare(0.2)
+    local origInfo = GetGuildBankTabInfo
+    SlashCmdList.GRINDKEEP("webseite alles")
+    while qcount("log") < 1 do Stub.Advance(0.1) end
+    GetGuildBankTabInfo = function() error("absichtlicher Fehler beim Log") end
+    SettleIdle()
+    GetGuildBankTabInfo = origInfo
+    code = WindowCode()
+    truthy(code, "Code nach dem Fehler")
+    note = printedLine(Head("WEB_FRESH_FAILED"))
+    truthy(note, "Hinweis 'nicht moeglich'")
+    local miss = missingOf(note)
+    truthy(miss[string.format(T("REFRESH_PART_TABLOG"), 1)] or miss[string.format(T("REFRESH_PART_TAB"), 1)],
+        "Log von Fach 1 nicht frisch (Verarbeitung abgebrochen): " .. note)
+    checkTabHonest(rowsOf(decodeCode(code)), note, 2, 72, 4306, 17, "Fehler im Log")
+    eq(Scanner.IsBusy(), false, "kein haengendes Einlesen")
+    cleanup()
+
+    -- 3b) Fehler beim Speichern des Bestands (auch der Nachholversuch
+    -- scheitert): Inhalt nicht frisch, keine alten Plaetze
+    prepare(0.2)
+    local origS = DB.SetInventorySnapshot
+    DB.SetInventorySnapshot = function() error("absichtlicher Fehler im Bestand") end
+    SlashCmdList.GRINDKEEP("webseite alles")
+    SettleIdle()
+    DB.SetInventorySnapshot = origS
+    code = WindowCode()
+    truthy(code, "Code mit dem gespeicherten Stand")
+    note = printedLine(Head("WEB_FRESH_FAILED"))
+    truthy(note, "Hinweis 'nicht moeglich' beim Fehler im Bestand")
+    local rows = rowsOf(decodeCode(code))
+    for t = 1, 2 do
+        truthy(checkTabHonest(rows, note, t, 72, 4306, 17, "Fehler im Bestand"), "Inhalt von Fach " .. t .. " genannt: " .. note)
+    end
+    eq(printedCount(T("WEB_FRESH_OK")), 0, "nicht 'frisch'")
+    cleanup()
+end)
+
+test("Verspaetete Antwort nach dem Zeitlimit zaehlt nicht als Antwort der naechsten Abfrage", function()
+    -- Fach 1 antwortet erst nach 2,6 s (nach seinem Zeitlimit), Fach 2 gar
+    -- nicht: die spaete Antwort von Fach 1 kommt, waehrend Fach 2 wartet
+    Server({ lat = 0.1, cache = true })
+    OpenBank()
+    Server({ lat = 0.1, cache = true, drop = function(q) return q.kind == "tab" and q.tab == 2 end })
+    local plainTab = QueryGuildBankTab
+    QueryGuildBankTab = function(t)
+        if t ~= 1 then return plainTab(t) end
+        table.insert(Stub.queries, { kind = "tab", tab = 1, at = Stub.clock })
+        table.insert(Stub.timers, { due = Stub.clock + 2.6, fn = function()
+            Stub.cache.slots[1] = {}
+            for k, v in pairs(Stub.bank.slots[1]) do Stub.cache.slots[1][k] = v end
+            Stub.Fire("GUILDBANKBAGSLOTS_CHANGED")
+        end })
+    end
+    Stub.bank.slots[2][73] = { id = 12360, count = 6 } -- nur auf dem Server
+    HideWindow()
+    Stub.printed = {}
+    SlashCmdList.GRINDKEEP("webseite alles")
+    SettleIdle()
+    QueryGuildBankTab = plainTab
+    local note = printedLine(Head("WEB_FRESH_TIMEOUT")) or ""
+    local miss = missingOf(note)
+    truthy(miss[string.format(T("REFRESH_PART_TABITEMS"), 2)] or miss[string.format(T("REFRESH_PART_TAB"), 2)],
+        "Inhalt von Fach 2 nicht frisch (die spaete Antwort gehoerte zu Fach 1): " .. note)
+    local rows = rowsOf(decodeCode(WindowCode()))
+    eq(prow(rows, "F")[2][4] .. prow(rows, "F")[2][5], "00", "Fach 2 sichtbar=0")
+    Stub.bank.slots[2][73] = nil
+    Server()
+    CloseBank()
+    Stub.Advance(1)
+end)
+
 test("Fehler im Rueckruf oder mitten im Einlesen lassen nichts haengen", function()
     OpenBank()
     local orig = Web.BuildCode
@@ -1082,11 +1308,6 @@ end)
 -- ------------------------------------------------------------
 -- Faecher und Plaetze
 -- ------------------------------------------------------------
-local function prow(rows, kind)
-    local t = {}
-    for _, r in ipairs(rows) do if r[1] == kind then t[#t + 1] = r end end
-    return t
-end
 local codeFaecher
 
 test("F/P-Zeilen: Plaetze 1, 7, 8, 92, 98; nicht einsehbares Fach ohne P", function()
@@ -1243,8 +1464,45 @@ test("Umbenanntes Fach: dasselbe Fach mit neuem Namen, nichts doppelt", function
         if r[1] == "T" and r[4] == "item" then tabsOf[r[6]] = true end
     end
     truthy(tabsOf["1"] and not tabsOf["Erze und Barren"], "T-Zeilen fuehren das Fach ueber die Nummer")
+    -- Fachname in T: neu gelesene Vorgaenge mit dem aktuellen Namen, aeltere
+    -- behalten ihren; der Doppelt-Schutz haengt nur an der Nummer
+    local oldName, newName = 0, 0
+    for _, r in ipairs(rows) do
+        if r[1] == "T" and r[4] == "item" and r[6] == "1" then
+            if r[7] == "Erze" then oldName = oldName + 1 end
+            if r[7] == "Erze und Barren" then newName = newName + 1 end
+        end
+    end
+    eq(newName, 1, "neue Einzahlung mit dem neuen Fachnamen")
+    truthy(oldName >= 1, "aeltere Vorgaenge behalten den alten Fachnamen")
+    OpenBank() -- noch einmal alles lesen: die alten Vorgaenge (Name jetzt anders) nicht doppelt
+    CloseBank()
+    eq(#g.transactions, nTx + 1, "nach erneutem Lesen nichts doppelt")
     Stub.bank.slots[1][33] = nil
     Stub.bank.tabs[1].name = "Erze"
+end)
+
+test("Fach umbenannt innerhalb von 10 s nach einem frischen Export: Name im naechsten Code aktuell", function()
+    Server()
+    OpenBank()
+    HideWindow()
+    Stub.printed = {}
+    SlashCmdList.GRINDKEEP("webseite alles")
+    SettleIdle()
+    truthy(printedHas(T("WEB_FRESH_OK")), "erster Export frisch")
+    Stub.bank.tabs[1].name = "Erze neu" -- im Spiel umbenannt (keine Server-Abfrage noetig)
+    Stub.Advance(2)
+    HideWindow()
+    Stub.printed = {}
+    Stub.ResetQueries()
+    SlashCmdList.GRINDKEEP("webseite alles")
+    eq(#Stub.queries, 0, "Inhalt wiederverwendet, keine Abfrage")
+    truthy(printedHas(Head("WEB_FRESH_RECENT")), "Hinweis 'vor n Sekunden'")
+    local F = prow(rowsOf(decodeCode(WindowCode())), "F")
+    eq(F[1][3], "Erze neu", "F-Zeile mit dem aktuellen Namen")
+    Stub.bank.tabs[1].name = "Erze"
+    CloseBank()
+    Stub.Advance(1)
 end)
 
 -- ------------------------------------------------------------
@@ -1386,7 +1644,32 @@ test("Diagnose /gkeep bankprobe: Inhalt der Ausgabe", function()
     Stub.Advance(1)
 end)
 
+test("Diagnose /gkeep bankprobe: Antworten nach mehr als 3 s gelten als spaet, nicht als Antwort der naechsten Abfrage", function()
+    Server({ lat = 6 })
+    OpenBank()
+    Stub.printed = {}
+    SlashCmdList.GRINDKEEP("bankprobe")
+    Stub.Advance(7 * Scanner.PROBE_WINDOW + 1)
+    eq(Scanner.IsBusy(), false, "Probe beendet")
+    local d = T("CORE_PROBE_DECIMAL")
+    local late = string.format(T("CORE_PROBE_LATE"), Scanner.PROBE_WINDOW, "6" .. d .. "0")
+    local tab1 = printedLine(string.format(T("CORE_PROBE_TAB"), 1, "", "", "", ""):sub(1, 8)) or ""
+    local tab2 = printedLine(string.format(T("CORE_PROBE_TAB"), 2, "", "", "", ""):sub(1, 8)) or ""
+    local _, nLate1 = tab1:gsub(late:gsub("%p", "%%%0"), "")
+    eq(nLate1, 2, "Fach 1: Inhalt und Log spaet nach 6 s: " .. tab1)
+    local _, nLate2 = tab2:gsub(late:gsub("%p", "%%%0"), "")
+    eq(nLate2, 2, "Fach 2: Inhalt und Log spaet nach 6 s: " .. tab2)
+    for _, line in ipairs({ tab1, tab2 }) do
+        truthy(not line:find("1x", 1, true), "keine fremde Antwort einer anderen Abfrage zugeordnet: " .. line)
+    end
+    Stub.Advance(30)
+    CloseBank()
+    Server()
+    Stub.Advance(1)
+end)
+
 test("Alte gespeicherte Daten ohne Plaetze: kein Fehler, keine F/P-Zeilen", function()
+    CloseBank() -- gespeicherter Stand (bei offener Bank kaemen die Fachnamen aus dem Spiel)
     local inv = DB.GetGuildData().inventory
     local saved = { inv.tabCount, inv.tabNamesAll, inv.tabRead, inv.slots }
     inv.tabCount, inv.tabNamesAll, inv.tabRead, inv.slots = nil, nil, nil, nil -- so speicherte 1.4.2
@@ -1419,7 +1702,7 @@ test("Chat-Ausgaben der neuen Ablaeufe enthalten kein loses |", function()
         PROGRESS_MONEYLOG = 1, PROGRESS_FINAL = 1, WEB_FRESH_RECENT = 1, CORE_HELP_BANKPROBE = 1,
         CORE_PROBE_START = 1, CORE_PROBE_HEADER = 1, CORE_PROBE_TAB = 1, CORE_PROBE_MONEY = 1, CORE_PROBE_SLOTS = 1,
         CORE_PROBE_KEEP = 1, CORE_PROBE_KEEP_EMPTY = 1, CORE_PROBE_CLOSED = 1, CORE_PROBE_EVENTS = 1,
-        CORE_PROBE_SLOT = 1, CORE_PROBE_VIEW = 1 }) do
+        CORE_PROBE_SLOT = 1, CORE_PROBE_VIEW = 1, CORE_PROBE_LATE = 1, CORE_PROBE_NONE = 1 }) do
         truthy(T(key) ~= key and not T(key):find("|", 1, true), "Text " .. key)
     end
 end)
