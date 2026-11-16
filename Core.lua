@@ -13,7 +13,7 @@
        warten auf GUILDBANKLOG_UPDATE -> erst dann auslesen -> naechster
        Tab. Nur falls der Server das Event gar nicht sendet (Absicherung
        gegen Verlust/Verschlucken), greift pro Tab ein Fallback-Timeout
-       von TIMEOUT_SECONDS = 2.0s, der den aktuellen Schritt trotzdem
+       (TIMEOUT_SECONDS, seit 1.5.0 6 s plus Nachfenster), der den aktuellen Schritt trotzdem
        verarbeitet, statt den Scan haengen zu lassen. Bei einer
        langsamen, aber grundsaetzlich funktionierenden Antwort (z.B. zu
        Raidzeiten) wartet die State-Machine dagegen so lange wie noetig
@@ -52,17 +52,24 @@
 local DB = _G.GrindkeepDatabase
 local L = _G.GrindkeepLocale
 local MAX_LOG = MAX_GUILDBANK_TRANSACTIONS or 25
-local TIMEOUT_SECONDS = 2.0 -- je Abfrage: so lange auf die erste Antwort warten (Fallback)
--- Seit 1.5.0 (siehe "Einlesen der Gildenbank" weiter unten):
+-- Seit 1.5.0 (siehe "Einlesen der Gildenbank" weiter unten). Die naechste
+-- Abfrage geht erst hinaus, wenn die vorige beantwortet ist (plus
+-- SETTLE_SECONDS Ruhe) oder ihr langes Limit samt Nachfenster vorbei ist.
+local TIMEOUT_SECONDS = 6.0  -- je Abfrage: so lange hoechstens auf die Antwort warten (langes Limit)
+local LATE_WINDOW = 1.0      -- danach so lange: eine Antwort gehoert noch zu DIESER Abfrage
 local SETTLE_SECONDS = 0.3   -- nach einer Antwort so lange Ruhe abwarten, erst dann lesen
-local STEP_BUDGET = TIMEOUT_SECONDS + SETTLE_SECONDS -- Zeitbedarf je Abfrage hoechstens
+local MAX_MISSES = 2         -- so viele Abfragen in Folge ohne Antwort: Einlesen abbrechen
+local STEP_BUDGET = TIMEOUT_SECONDS + SETTLE_SECONDS -- Zeitbedarf einer beantworteten Abfrage hoechstens
+local MISS_BUDGET = TIMEOUT_SECONDS + LATE_WINDOW    -- Zeitbedarf einer Abfrage ohne Antwort
 local REFRESH_BASE = 2.5     -- Webseiten-Export: Gesamtlimit = REFRESH_BASE + Abfragen x STEP_BUDGET
+local FINAL_QUIET_MAX = 2.0  -- Ruhezeit vor dem letzten Abgleich hoechstens
 local DEBOUNCE_SECONDS = 1.5 -- Nachlesen so lange nach dem LETZTEN Ein-/Auszahlungs-Ereignis
 local FRESH_REUSE_SECONDS = 10 -- so lange gilt ein frisches Einlesen fuer einen weiteren Export
-local LATE_FORGET_SECONDS = 10 -- so lange wird eine verspaetete Antwort noch erwartet
+local LATE_FORGET_SECONDS = 10 -- so lange wird die Antwort einer Abfrage ausserhalb eines Laufs erwartet
 local MONEY_POLL_SECONDS = 1.0 -- Kontostand bei offener Bank so oft aus dem Client lesen (ohne Abfrage)
 local PROGRESS_SECONDS = 3.0 -- Fortschritt im Chat hoechstens so oft (nur bei laengerem Einlesen)
 local PROBE_WINDOW = 3.0     -- /gkeep bankprobe: so lange je Abfrage Ereignisse zaehlen
+local PROBE_WAIT_MAX = 30    -- /gkeep bankprobe: so lange hoechstens auf ein laufendes Einlesen warten
 
 local function Print(msg)
     print("|cff2ecc71[Grindkeep]|r " .. tostring(msg))
@@ -654,11 +661,21 @@ end
 --    eines Fachs oder Geld-Log (QueryGuildBankLog -> GUILDBANKLOG_UPDATE).
 --    Die Ereignisse nennen kein Fach. Deshalb wird nach der ersten Antwort
 --    SETTLE_SECONDS lang Ruhe abgewartet (weitere Ereignisse derselben Art
---    verlaengern das) und erst dann gelesen und weitergegangen. Bleibt die
---    Antwort TIMEOUT_SECONDS aus, gilt die Abfrage als nicht frisch, ihre
---    Antwort wird noch LATE_FORGET_SECONDS lang erwartet und zaehlt dann
---    NICHT fuer die naechste Abfrage (lateOwed); weiter geht es erst, wenn
---    die Leitung ruhig ist.
+--    verlaengern das) und erst dann gelesen und weitergegangen - im
+--    Normalfall also sofort nach der Antwort. Nur wenn nichts kommt, greift
+--    das lange Limit TIMEOUT_SECONDS; eine Antwort im kurzen Nachfenster
+--    LATE_WINDOW danach gehoert noch zu dieser Abfrage (es ist ja keine
+--    andere unterwegs). Kommt auch dann nichts, gilt die Abfrage als ohne
+--    Antwort, und alles Spaetere gehoert zur naechsten Abfrage - eine
+--    verlorene Antwort verschiebt die uebrigen nicht (Pruefung 1.5.0: frueher
+--    schluckte die erwartete Spaetantwort die Antwort der naechsten Abfrage,
+--    und so weiter bis zum Ende). Bei Antwortzeiten bis TIMEOUT_SECONDS
+--    ueberlappen sich Abfragen nie. Nach MAX_MISSES Abfragen in Folge ohne
+--    Antwort bricht das Einlesen ab (der Server antwortet nicht).
+--    Beim Webseiten-Export werden am Ende alle Abfragen, die nicht frisch
+--    beantwortet wurden, EINMAL wiederholt (wieder nacheinander, mit
+--    denselben Regeln). Der Inhalt eines Fachs wird gespeichert, sobald seine
+--    Antwort gelesen ist (nicht erst am Ende des Laufs).
 -- 2) Am Ende jedes Laufs, nach einer Ruhezeit: Inhalt ALLER einsehbaren
 --    Faecher und alle gelesenen Logs noch einmal aus dem Speicher des
 --    Clients lesen (ohne Abfrage) - so zaehlt auch eine Antwort, die erst
@@ -800,11 +817,16 @@ end
 --   storedAt[tab]   = Zeit, zu der der Inhalt dieses Fachs aus dem
 --                     Client-Speicher in den Speicherstand geschrieben wurde
 --                     (daraus baut der Export S und P)
+--   incomplete[tab] = true: beim letzten Speichern hatte ein belegter Platz
+--                     keine ItemID (Link noch nicht geladen) - keine Plaetze
 local visit
-local lateOwed -- [Art] = { Zeitpunkte }: noch erwartete verspaetete Antworten
+-- [Art] = { Zeitpunkte }: erwartete Antworten auf Abfragen AUSSERHALB eines
+-- Laufs (Namen nachlesen, siehe RetryNames); sie zaehlen nicht fuer eine
+-- Abfrage eines Laufs
+local lateOwed
 local function ResetVisit()
     visit = { cacheValid = {}, stepRead = {}, lost = {}, sigAtLog = {}, answeredAt = {}, storedAt = {},
-              lastMoney = CurrentMoney() }
+              incomplete = {}, lastMoney = CurrentMoney() }
     lateOwed = { BAG = {}, LOG = {} }
 end
 ResetVisit()
@@ -813,8 +835,8 @@ local function AddLate(kind)
     table.insert(lateOwed[kind], Clock())
 end
 
--- Ist dieses Ereignis eine verspaetete Antwort? Dann zaehlt sie nicht fuer
--- die gerade laufende Abfrage.
+-- Ist dieses Ereignis die Antwort auf eine Abfrage ausserhalb des Laufs?
+-- Dann zaehlt sie nicht fuer die gerade laufende Abfrage.
 local function ConsumeLate(kind, now)
     local list = lateOwed[kind]
     if not list then return false end
@@ -903,6 +925,7 @@ local function SnapshotFromMemory(atRunEnd, force)
                 layout.read[t] = true
                 layout.slots[t] = mem.slots
             end
+            visit.incomplete[t] = mem.incomplete or nil
         else
             carry[t] = true
         end
@@ -974,6 +997,9 @@ local function FullSteps(withItems)
     return steps, tabs
 end
 
+-- Gesamtlimit des frischen Einlesens, je Abfrage bemessen. Im Lauf waechst
+-- es um MISS_BUDGET - STEP_BUDGET je Abfrage ohne Antwort und um
+-- STEP_BUDGET je Abfrage der Wiederholungsrunde oder des Nachlesens.
 local function RefreshLimit(nSteps)
     return REFRESH_BASE + nSteps * STEP_BUDGET
 end
@@ -985,6 +1011,7 @@ local run = nil           -- laufendes Einlesen (hoechstens eines)
 local refresh = nil       -- wartender Webseiten-Export (hoechstens einer)
 local lastFresh = nil     -- letztes vollstaendig frisches Einlesen fuer einen Export
 local probe = nil         -- laufende /gkeep bankprobe
+local probeWait = nil     -- /gkeep bankprobe wartet auf das Ende eines Einlesens
 local pendingTrigger = false -- Ereignis waehrend eines Laufs: danach einmal pruefen
 local debounceGen = 0     -- jede neue Einplanung macht die vorige wirkungslos
 local autoScanPending = false -- Einlesen beim Oeffnen ist eingeplant, laeuft aber noch nicht
@@ -992,7 +1019,7 @@ local moneyEvents = 0     -- GUILDBANK_UPDATE_MONEY in dieser Sitzung (fuer /gke
 local moneyEventRegistered = false
 
 local StartStep, FinishRun, ProcessStep, OnRunDone, CompleteRefresh, ScheduleCheck
-local ProbeOnEvent, ProbeTick, ProbeAbort -- siehe /gkeep bankprobe
+local ProbeOnEvent, ProbeTick, ProbeAbort, ProbeWaitTick -- siehe /gkeep bankprobe
 local RetryNamesLater -- siehe RetryNames
 
 local function RunChat(r)
@@ -1017,10 +1044,16 @@ local function ProgressText()
     if not r then return nil end
     if r.state == "final" or not r.step then return L["PROGRESS_FINAL"] end
     local step = r.step
+    if step.retry then
+        -- Wiederholungsrunde: das Teil beim Namen nennen ("Inhalt von Fach 2")
+        local part = step.kind == "tab" and string.format(L["REFRESH_PART_TABITEMS"], step.tab)
+            or step.kind == "log" and string.format(L["REFRESH_PART_TABLOG"], step.tab) or L["REFRESH_PART_MONEYLOG"]
+        return string.format(L["PROGRESS_RETRY"], part)
+    end
     if step.kind == "money" then return L["PROGRESS_MONEYLOG"] end
     local n, i = 0, 0
     for idx, s in ipairs(r.steps) do
-        if s.kind == step.kind then
+        if s.kind == step.kind and not s.retry then
             n = n + 1
             if idx <= r.pos then i = n end
         end
@@ -1046,8 +1079,8 @@ end
 -- forRefresh (Lauf gehoert zum wartenden Export)
 local function StartRun(steps, opts)
     local r = { steps = steps, pos = 1, purpose = opts.purpose, quiet = opts.quiet, forRefresh = opts.forRefresh,
-        startedAt = Clock(), timedOut = {}, newEntries = 0, maxLat = 0, hadItems = false, logTabs = {},
-        hadMoney = false }
+        startedAt = Clock(), timedOut = {}, fresh = {}, misses = 0, newEntries = 0, maxLat = 0, hadItems = false,
+        logTabs = {}, hadMoney = false }
     for _, s in ipairs(steps) do
         if s.kind == "tab" then r.hadItems = true
         elseif s.kind == "log" then table.insert(r.logTabs, s.tab)
@@ -1073,12 +1106,30 @@ StartStep = function()
     local r = run
     if not r then return end
     local step = r.steps[r.pos]
+    if not step and r.forRefresh and not r.retried and not r.aborted then
+        -- Wiederholungsrunde (nur beim Webseiten-Export, hoechstens einmal):
+        -- jede Abfrage, die in diesem Lauf nicht frisch beantwortet wurde,
+        -- noch einmal, nacheinander und mit denselben Regeln
+        r.retried = true
+        local seen = {}
+        for i = 1, #r.steps do
+            local s = r.steps[i]
+            local key = StepKey(s)
+            if not r.fresh[key] and not seen[key] then
+                seen[key] = true
+                table.insert(r.steps, { kind = s.kind, tab = s.tab, retry = true })
+            end
+        end
+        local added = #r.steps - r.pos + 1
+        if added > 0 and refresh then refresh.deadline = refresh.deadline + added * STEP_BUDGET end
+        step = r.steps[r.pos]
+    end
     r.step = step
     if not step then
         -- Ruhezeit vor dem letzten Abgleich: so lange, bis SETTLE_SECONDS plus
         -- die laengste Antwortzeit dieses Laufs kein Ereignis mehr kam
         r.state = "final"
-        r.finalQuiet = math.min(TIMEOUT_SECONDS, SETTLE_SECONDS + r.maxLat)
+        r.finalQuiet = math.min(FINAL_QUIET_MAX, SETTLE_SECONDS + r.maxLat)
         r.finalUntil = Clock() + r.finalQuiet
         Progress()
         return
@@ -1107,14 +1158,26 @@ ProcessStep = function(fresh)
     local key = StepKey(step)
     if fresh then
         r.maxLat = math.max(r.maxLat, r.answeredAt - r.sentAt)
+        r.timedOut[key] = nil
+        r.misses = 0
     else
         r.timedOut[key] = true
+        if not r.noQuery then
+            r.misses = r.misses + 1
+            if r.forRefresh and refresh then refresh.deadline = refresh.deadline + (MISS_BUDGET - STEP_BUDGET) end
+        end
     end
     if step.kind == "tab" then
         if fresh or r.noQuery then
             visit.cacheValid[step.tab] = true
             visit.lost[step.tab] = nil
             visit.stepRead[step.tab] = ReadTabMemory(step.tab)
+            -- Inhalt sofort speichern, nicht erst am Ende des Laufs: wird die
+            -- Bank spaeter (z. B. in der Log-Phase) geschlossen, bleibt das
+            -- Fach frisch. Ein Fehler hier haelt den Lauf nicht an; der letzte
+            -- Abgleich versucht es noch einmal.
+            local ok, err = pcall(SnapshotFromMemory, true)
+            if not ok then Print(tostring(err)) end
         end
     elseif step.kind == "log" then
         r.newEntries = r.newEntries + ProcessItemTab(step.tab, fresh)
@@ -1123,9 +1186,23 @@ ProcessStep = function(fresh)
     end
     -- Erst jetzt als frisch beantwortet merken: bricht die Verarbeitung mit
     -- einem Fehler ab, gilt die Antwort nicht als gelesen.
-    if fresh then visit.answeredAt[key] = r.answeredAt end
+    if fresh then
+        visit.answeredAt[key] = r.answeredAt
+        r.fresh[key] = true
+    end
     r.noQuery = nil
     r.pos = r.pos + 1
+    if r.misses >= MAX_MISSES then
+        -- Der Server antwortet nicht: nicht jede weitere Abfrage abwarten.
+        -- Was noch fehlt, gilt als nicht frisch (der Export nennt es).
+        r.aborted = true
+        for i = r.pos, #r.steps do r.timedOut[StepKey(r.steps[i])] = true end
+        local skipped = r.pos <= #r.steps or (r.forRefresh and not r.retried)
+        if skipped and (RunChat(r) or r.forRefresh) then
+            Print(string.format(L["CORE_NO_ANSWER"], MAX_MISSES))
+        end
+        r.pos = #r.steps + 1
+    end
     StartStep()
 end
 
@@ -1153,7 +1230,7 @@ FinishRun = function()
     -- Hat sich waehrend des Laufs etwas geaendert, nachdem das Log dazu
     -- angefragt war? Fuer einen Export einmal sofort nachlesen.
     local changed = ChangedSinceLog()
-    if #changed > 0 and r.forRefresh and not r.followup and refresh then
+    if #changed > 0 and r.forRefresh and not r.followup and not r.aborted and refresh then
         r.followup = true
         for _, s in ipairs(changed) do
             table.insert(r.steps, s)
@@ -1196,7 +1273,7 @@ end
 -- Logs nur fuer geaenderte Faecher neu anfragen.
 local function CheckForChanges()
     if not IsBankOpen() then return end
-    if run or refresh or probe then
+    if run or refresh or probe or probeWait then
         pendingTrigger = true
         return
     end
@@ -1241,20 +1318,17 @@ local function OnBankEvent(kind)
     local r = run
     if r then
         local st, step = r.state, r.step
-        if kind ~= "MONEY" and step and kind == EventKindOf(step) and (st == "wait" or st == "settle" or st == "drain") then
-            if ConsumeLate(kind, now) then
-                -- verspaetete Antwort einer frueheren Abfrage, nicht diese
-                if st == "drain" then r.drainUntil = now + SETTLE_SECONDS end
-                return
-            end
-            if st == "wait" then
+        if kind ~= "MONEY" and step and kind == EventKindOf(step) and (st == "wait" or st == "settle" or st == "late") then
+            -- Antwort auf eine Abfrage ausserhalb des Laufs, nicht diese
+            if ConsumeLate(kind, now) then return end
+            if st == "settle" then
+                r.settleUntil = now + SETTLE_SECONDS -- weiteres Ereignis: weiter abwarten
+            else
+                -- Antwort: im langen Limit oder in seinem Nachfenster. Es ist
+                -- nur diese eine Abfrage unterwegs, also gehoert sie zu ihr.
                 r.state = "settle"
                 r.answeredAt = now
                 r.settleUntil = now + SETTLE_SECONDS
-            elseif st == "settle" then
-                r.settleUntil = now + SETTLE_SECONDS -- weiteres Ereignis: weiter abwarten
-            else
-                r.drainUntil = now + SETTLE_SECONDS
             end
             return
         end
@@ -1283,20 +1357,20 @@ local function Tick(elapsed)
     local r = run
     if r then
         if r.state == "wait" and now - r.sentAt >= TIMEOUT_SECONDS then
-            AddLate(EventKindOf(r.step))
-            r.state = "drain"
-            r.drainUntil = now + SETTLE_SECONDS
+            -- langes Limit vorbei: noch das kurze Nachfenster abwarten
+            r.state = "late"
+            r.lateUntil = now + LATE_WINDOW
+        elseif r.state == "settle" and now >= r.settleUntil then
+            ProcessStep(true)
+        elseif r.state == "late" and now >= r.lateUntil then
+            -- Keine Antwort: trotzdem lesen, was der Client hat (der Abgleich
+            -- traegt nichts doppelt ein), aber nicht frisch
             if RunChat(r) then
                 local s = r.step
                 local label = s.kind == "tab" and string.format(L["REFRESH_PART_TABITEMS"], s.tab)
                     or s.kind == "log" and string.format(L["CORE_TIMEOUT_TAB"], s.tab) or L["CORE_TIMEOUT_MONEYLOG"]
                 Print(string.format(L["CORE_TIMEOUT"], label))
             end
-        elseif r.state == "settle" and now >= r.settleUntil then
-            ProcessStep(true)
-        elseif r.state == "drain" and now >= r.drainUntil then
-            -- Antwort zu spaet oder gar nicht: trotzdem lesen, was der Client
-            -- hat (der Abgleich traegt nichts doppelt ein), aber nicht frisch
             ProcessStep(false)
         elseif r.state == "final" and now >= r.finalUntil then
             FinishRun()
@@ -1306,6 +1380,7 @@ local function Tick(elapsed)
         CompleteRefresh("timeout")
     end
     if probe and ProbeTick then ProbeTick(now) end
+    if probeWait and ProbeWaitTick then ProbeWaitTick(now) end
     moneyPollAcc = moneyPollAcc + (elapsed or 0)
     if moneyPollAcc >= MONEY_POLL_SECONDS then
         moneyPollAcc = 0
@@ -1406,7 +1481,7 @@ end
 -- Webseiten-Export: frisch einlesen (seit 1.5.0)
 -- ------------------------------------------------------------
 -- Was ist bei diesem Export NICHT frisch gelesen worden? Liste von Texten.
-local function MissingParts(tabs, fresh)
+local function MissingParts(tabs, fresh, incomplete)
     local parts = {}
     for _, t in ipairs(tabs) do
         local logOk, invOk = fresh["log:" .. t], fresh["inv:" .. t]
@@ -1414,6 +1489,8 @@ local function MissingParts(tabs, fresh)
             table.insert(parts, string.format(L["REFRESH_PART_TAB"], t))
         elseif not logOk then
             table.insert(parts, string.format(L["REFRESH_PART_TABLOG"], t))
+        elseif not invOk and incomplete[t] then
+            table.insert(parts, string.format(L["REFRESH_PART_TABSLOTS"], t))
         elseif not invOk then
             table.insert(parts, string.format(L["REFRESH_PART_TABITEMS"], t))
         end
@@ -1451,11 +1528,17 @@ CompleteRefresh = function(reason)
         local at = visit.answeredAt[key]
         fresh[key] = at ~= nil and at >= rf.startedAt and not rf.stale[key]
     end
-    local staleTabs = {}
+    local staleTabs, incomplete = {}, {}
     for _, t in ipairs(rf.tabs) do
         check("inv:" .. t); check("log:" .. t)
         if fresh["inv:" .. t] and (visit.storedAt[t] or -1) < visit.answeredAt["inv:" .. t] then
             fresh["inv:" .. t] = false
+        end
+        -- Ein belegter Platz ohne ItemID (auch beim letzten Abgleich noch):
+        -- die Plaetze dieses Fachs sind nicht vollstaendig, also nicht frisch
+        if fresh["inv:" .. t] and visit.incomplete[t] then
+            fresh["inv:" .. t] = false
+            incomplete[t] = true
         end
         -- Nicht frisch gelesener Inhalt: keine (alten) Plaetze fuer dieses Fach
         if not fresh["inv:" .. t] then staleTabs[t] = true end
@@ -1463,7 +1546,7 @@ CompleteRefresh = function(reason)
     check("moneylog")
     -- Kontostand: bei offener Bank haelt der Client ihn aktuell
     if IsBankOpen() and ReadBankMoney() then fresh.money = true end
-    local result = { reason = reason, missing = MissingParts(rf.tabs, fresh), staleTabs = staleTabs }
+    local result = { reason = reason, missing = MissingParts(rf.tabs, fresh, incomplete), staleTabs = staleTabs }
     result.complete = #result.missing == 0
     if result.complete and reason == "done" then lastFresh = { at = Clock(), result = result } end
     local waiters = rf.waiters
@@ -1575,19 +1658,31 @@ _G.GrindkeepScanner = {
     IsBankOpen = IsBankOpen,
     RefreshForExport = RefreshForExport,
     IsRefreshing = function() return refresh ~= nil end,
-    IsBusy = function() return run ~= nil or probe ~= nil end,
-    -- Aktuelle Fachnamen aus dem Spiel bei offener Bank (keine Abfrage), sonst nil
+    IsBusy = function() return run ~= nil or probe ~= nil or probeWait ~= nil end,
+    -- Aktuelle Fachnamen aus dem Spiel bei offener Bank (keine Abfrage), sonst
+    -- nil. Sie werden auch im Speicherstand gemerkt (nur die Namen, keine
+    -- Plaetze): ein spaeterer Export bei geschlossener Bank nennt dann
+    -- ebenfalls den neuen Namen.
     LiveTabNames = function()
         if not IsBankOpen() then return nil end
         local _, _, names = ViewableTabs()
+        local g = DB.GetGuildData()
+        local inv = g and g.inventory
+        if inv and type(inv.tabNamesAll) == "table" then
+            for t, name in pairs(names) do inv.tabNamesAll[t] = name end
+        end
         return names
     end,
     StoredAge = StoredAge,
     RefreshLimit = RefreshLimit,
     SetProgressListener = function(key, fn) progressListeners[key] = fn end,
     TIMEOUT_SECONDS = TIMEOUT_SECONDS,
+    LATE_WINDOW = LATE_WINDOW,
+    MAX_MISSES = MAX_MISSES,
     SETTLE_SECONDS = SETTLE_SECONDS,
     STEP_BUDGET = STEP_BUDGET,
+    MISS_BUDGET = MISS_BUDGET,
+    PROBE_WAIT_MAX = PROBE_WAIT_MAX,
     REFRESH_BASE = REFRESH_BASE,
     DEBOUNCE_SECONDS = DEBOUNCE_SECONDS,
     FRESH_REUSE_SECONDS = FRESH_REUSE_SECONDS,
@@ -1635,7 +1730,7 @@ local function OnBankClosed()
     -- Laufendes Einlesen abbrechen, ohne etwas zu speichern: bereits
     -- gelesene Faecher bleiben erhalten, der Bestand behaelt seinen Stand.
     run = nil
-    if probe and ProbeAbort then ProbeAbort() end
+    if (probe or probeWait) and ProbeAbort then ProbeAbort() end
     -- Ein wartender Webseiten-Export bekommt, was bis jetzt da ist
     if refresh then CompleteRefresh("closed") end
     lastFresh = nil
@@ -1648,7 +1743,7 @@ end
 local function StartScanIfOpen()
     if not autoScanPending then return end -- Bank war inzwischen zu oder ein Export liest schon
     autoScanPending = false
-    if IsBankOpen() and not run and not refresh and not probe then Guarded(StartScan, "open") end
+    if IsBankOpen() and not run and not refresh and not probe and not probeWait then Guarded(StartScan, "open") end
 end
 
 local function TriggerAutoScan()
@@ -1985,10 +2080,12 @@ end
 -- der Client den Inhalt eines Fachs behaelt, nachdem ein anderes abgefragt
 -- wurde. Der Befehl fragt bei offener Bank einmal alles an (je Abfrage
 -- PROBE_WINDOW Sekunden Ereignisse zaehlen) und gibt das kurz im Chat aus.
--- Kommt die Antwort einer Abfrage nicht in ihrem Fenster, zaehlt das erste
--- spaetere Ereignis derselben Art als ihre verspaetete Antwort ("spaet nach
--- n s"), nicht als Antwort der naechsten Abfrage; steht danach noch eine
--- Antwort aus, wartet die Probe am Ende ein Fenster laenger.
+-- Kommt in ihrem Fenster keine Antwort ihrer Art, wartet die Probe mit der
+-- naechsten Abfrage, bis eine kommt ("spaet nach n s") oder das lange Limit
+-- samt Nachfenster des Einlesens vorbei ist ("auch spaeter keine Antwort").
+-- Alles danach gehoert zur naechsten Abfrage: eine fehlende Antwort
+-- verschiebt die uebrigen nicht (Pruefung 1.5.0). Laeuft beim Aufruf gerade
+-- ein Einlesen, wartet die Probe dessen Ende ab (hoechstens PROBE_WAIT_MAX).
 -- ============================================================
 local function Tenths(sec)
     return (string.format("%.1f", sec):gsub("%.", L["CORE_PROBE_DECIMAL"]))
@@ -2022,34 +2119,29 @@ local function ProbeNext()
     local q = p.queries[p.pos]
     p.current = q
     if not q then
-        if not p.finalUntil and (#p.owed.BAG > 0 or #p.owed.LOG > 0) then
-            -- noch ausstehende Antworten: ein Fenster laenger warten
-            p.finalUntil = Clock() + PROBE_WINDOW
-            return
-        end
         ProbeFinish()
         return
     end
     q.bag, q.log = {}, {}
     q.sentAt = Clock()
     q.untilAt = q.sentAt + PROBE_WINDOW
+    q.lateUntil = q.sentAt + TIMEOUT_SECONDS + LATE_WINDOW
     q.fired = FireStepQuery(q)
     if not q.fired then q.untilAt = q.sentAt end
 end
 
 ProbeOnEvent = function(kind)
     local p = probe
-    if not p then return end
-    local owed = p.owed[kind]
-    if owed and owed[1] then
-        -- verspaetete Antwort einer frueheren Abfrage, nicht dieser
-        local old = table.remove(owed, 1)
-        old.late = Clock() - old.sentAt
-        return
-    end
-    local q = p.current
+    local q = p and p.current
     if not q then return end
     local dt = Clock() - q.sentAt
+    if q.extended and kind == ProbeKind(q) then
+        -- verspaetete Antwort DIESER Abfrage (nach ihrem Fenster); kurz Ruhe
+        -- abwarten, dann die naechste Abfrage
+        if not q.late then q.late = dt end
+        q.moveAt = Clock() + SETTLE_SECONDS
+        return
+    end
     if kind == "BAG" then table.insert(q.bag, dt)
     elseif kind == "LOG" then table.insert(q.log, dt) end
 end
@@ -2057,30 +2149,34 @@ end
 ProbeTick = function(now)
     local p = probe
     local q = p and p.current
-    if q and now >= q.untilAt then
+    if not q then return end
+    local function Next()
         -- Fach 1 direkt nach seiner eigenen Abfrage merken (Vergleich am Ende)
         if q.kind == "tab" and q.tab == 1 then p.tab1After = ReadTabMemory(1) end
-        local own = q.kind == "tab" and q.bag or q.log
-        if q.fired and #own == 0 then table.insert(p.owed[ProbeKind(q)], q) end
         ProbeNext()
-    elseif p and not q and p.finalUntil and now >= p.finalUntil then
-        ProbeFinish()
+    end
+    if not q.extended then
+        if now >= q.untilAt then
+            local own = q.kind == "tab" and q.bag or q.log
+            if q.fired and #own == 0 then
+                q.extended = true -- noch auf die Antwort warten
+            else
+                Next()
+            end
+        end
+    elseif (q.moveAt and now >= q.moveAt) or (not q.late and now >= q.lateUntil) then
+        Next()
     end
 end
 
 ProbeAbort = function()
-    probe = nil
+    probe, probeWait = nil, nil
     Print(L["CORE_PROBE_CLOSED"])
 end
 
 ProbeFinish = function()
     local p = probe
     probe = nil
-    -- Was jetzt noch aussteht, zaehlt spaeter nicht als Antwort einer
-    -- Abfrage des Einlesens
-    for kind, list in pairs(p.owed) do
-        for _ = 1, #list do AddLate(kind) end
-    end
     local yes, no = L["CORE_NAMES_YES"], L["CORE_NAMES_NO"]
     local view = {}
     for t = 1, p.numTabs do
@@ -2133,17 +2229,44 @@ ProbeFinish = function()
     if refresh and refresh.waiting then OnRunDone({}) end
 end
 
+local StartProbeNow
 local function StartProbe()
     if not IsBankOpen() then
         Print(L["CORE_BANK_NOT_OPEN"])
         return
     end
-    if run or refresh or probe then
-        Print(L["CORE_SCAN_RUNNING"])
+    if probe or probeWait then
+        Print(L["CORE_PROBE_RUNNING"])
         return
     end
+    if run or refresh then
+        -- Laufendes Einlesen (z. B. Nachlesen nach einer Einzahlung) erst
+        -- fertig werden lassen, dann startet die Probe von selbst
+        probeWait = { untilAt = Clock() + PROBE_WAIT_MAX }
+        Print(L["CORE_PROBE_WAIT"])
+        return
+    end
+    StartProbeNow()
+end
+
+-- Wartende Probe: starten, sobald kein Einlesen mehr laeuft
+ProbeWaitTick = function(now)
+    local w = probeWait
+    if not w then return end
+    if not IsBankOpen() then
+        probeWait = nil
+    elseif not run and not refresh and not probe then
+        probeWait = nil
+        StartProbeNow()
+    elseif now >= w.untilAt then
+        probeWait = nil
+        Print(string.format(L["CORE_PROBE_WAIT_TIMEOUT"], PROBE_WAIT_MAX))
+    end
+end
+
+StartProbeNow = function()
     local tabs, numTabs = ViewableTabs()
-    local p = { queries = {}, pos = 0, numTabs = numTabs, viewable = {}, owed = { BAG = {}, LOG = {} } }
+    local p = { queries = {}, pos = 0, numTabs = numTabs, viewable = {} }
     for _, t in ipairs(tabs) do
         p.viewable[t] = true
         table.insert(p.queries, { kind = "tab", tab = t })

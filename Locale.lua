@@ -63,6 +63,10 @@ local STRINGS = {
         enUS = "Timeout at %s - proceeding with the current data.",
         deDE = "Zeitüberschreitung bei %s - verarbeite mit aktuellem Stand weiter.",
     },
+    CORE_NO_ANSWER = {
+        enUS = "The server did not answer %d queries in a row - reading stopped. What is missing is named.",
+        deDE = "Der Server hat auf %d Abfragen nacheinander nicht geantwortet – Einlesen beendet. Was fehlt, wird genannt.",
+    },
     CORE_TIMEOUT_TAB = { enUS = "Tab %d", deDE = "Tab %d" },
     CORE_TIMEOUT_MONEYLOG = { enUS = "Money Log", deDE = "Geld-Log" },
     CORE_LIST_EMPTY = {
@@ -614,6 +618,7 @@ local STRINGS = {
     PROGRESS_ITEMS = { enUS = "contents of tab %d of %d", deDE = "Inhalt Fach %d von %d" },
     PROGRESS_LOG = { enUS = "log of tab %d of %d", deDE = "Log Fach %d von %d" },
     PROGRESS_MONEYLOG = { enUS = "money log", deDE = "Geld-Log" },
+    PROGRESS_RETRY = { enUS = "retry: %s", deDE = "Wiederholung: %s" },
     PROGRESS_FINAL = { enUS = "final check", deDE = "letzter Abgleich" },
     WEB_FRESH_RECENT = {
         enUS = "Freshly read from the open guild bank (%d seconds ago, nothing changed since).",
@@ -626,6 +631,10 @@ local STRINGS = {
     REFRESH_PART_TAB = { enUS = "tab %d", deDE = "Fach %d" },
     REFRESH_PART_TABLOG = { enUS = "log of tab %d", deDE = "Log von Fach %d" },
     REFRESH_PART_TABITEMS = { enUS = "contents of tab %d", deDE = "Inhalt von Fach %d" },
+    REFRESH_PART_TABSLOTS = {
+        enUS = "slots of tab %d (an item was not loaded yet)",
+        deDE = "Plätze von Fach %d (ein Gegenstand war noch nicht geladen)",
+    },
     REFRESH_PART_MONEYLOG = { enUS = "money log", deDE = "Geld-Log" },
     REFRESH_PART_MONEY = { enUS = "balance", deDE = "Kontostand" },
     WEB_FRESH_OK = {
@@ -633,8 +642,8 @@ local STRINGS = {
         deDE = "Frisch aus der geöffneten Gildenbank gelesen.",
     },
     WEB_FRESH_TIMEOUT = {
-        enUS = "Attention: time limit reached. Not freshly read: %s. For these the code contains the last saved data.",
-        deDE = "Achtung: Zeitlimit erreicht. Nicht frisch gelesen: %s. Dafür enthält der Code den zuletzt gespeicherten Stand.",
+        enUS = "Attention: not everything could be read freshly (no answer in time or incomplete data). Not freshly read: %s. For these the code contains the last saved data.",
+        deDE = "Achtung: Nicht alles ließ sich frisch lesen (keine Antwort in der Zeit oder Daten unvollständig). Nicht frisch gelesen: %s. Dafür enthält der Code den zuletzt gespeicherten Stand.",
     },
     WEB_FRESH_CLOSED = {
         enUS = "Attention: the guild bank was closed before reading finished. Not freshly read: %s. For these the code contains the last saved data.",
@@ -696,6 +705,15 @@ local STRINGS = {
         deDE = "Fach 1 nach den Abfragen der anderen Fächer noch unverändert im Speicher: %s",
     },
     CORE_PROBE_KEEP_EMPTY = { enUS = "cannot tell (tab 1 empty)", deDE = "nicht prüfbar (Fach 1 leer)" },
+    CORE_PROBE_RUNNING = { enUS = "The bank probe is already running.", deDE = "Die Bankprobe läuft bereits." },
+    CORE_PROBE_WAIT = {
+        enUS = "Bank probe: waiting for the current read of the guild bank, then it starts by itself …",
+        deDE = "Bankprobe: Warte auf das laufende Einlesen, danach startet sie von selbst …",
+    },
+    CORE_PROBE_WAIT_TIMEOUT = {
+        enUS = "Bank probe not started: the current read took longer than %d seconds. Please enter /gkeep bankprobe again in a moment.",
+        deDE = "Bankprobe nicht gestartet: Das laufende Einlesen dauerte länger als %d Sekunden. Bitte /gkeep bankprobe gleich noch einmal eingeben.",
+    },
     CORE_PROBE_CLOSED = {
         enUS = "Bank probe cancelled: guild bank closed.",
         deDE = "Bankprobe abgebrochen: Gildenbank geschlossen.",
