@@ -20,7 +20,7 @@ Grindkeep merkt sich, was in der Gildenbank passiert, und zeigt es übersichtlic
 - **Lager-Twinks:** eigene Charaktere als Lager markieren, Taschen und Bank werden dann automatisch erfasst.
 - **Sammelliste:** Ziele wie „200 Kupfererz für die Bank“ anlegen und den Fortschritt verfolgen.
 - **Export:** Sammelliste, Bestand, Vorgänge und Bilanz als Discord-Text (automatisch in Nachrichten unter 2000 Zeichen geteilt), als CSV für Excel/Google Sheets oder als reinen Text.
-- **Gilden-Webseite:** im Export-Fenster das Format „Webseite“ wählen (oder Zahnrad → „Für die Webseite exportieren …“) – der Code wird auf der Gilden-Webseite eingefügt. Ist die Gildenbank dabei offen, liest Grindkeep vorher alles neu ein (Inhalt und Log jedes Fachs, Kontostand; nacheinander, je Abfrage im Normalfall unter einer Sekunde, ohne Antwort höchstens 7 Sekunden; bei bis zu 8 Fächern). Der Code enthält seit 1.5.0 auch Fächer und Plätze für die Fächer-Ansicht der Webseite.
+- **Gilden-Webseite:** im Export-Fenster das Format „Webseite“ wählen (oder Zahnrad → „Für die Webseite exportieren …“) – der Code wird auf der Gilden-Webseite eingefügt. Ist die Gildenbank dabei offen, liest Grindkeep vorher alles neu ein (Inhalt und Log jedes Fachs, Kontostand; nacheinander, je Abfrage im Normalfall unter einer Sekunde, ohne Antwort höchstens 7 Sekunden, dazu 7 Sekunden vor dem letzten Abgleich; meist 10 bis 20 Sekunden, bei bis zu 8 Fächern und langsamem Server zwei Minuten und mehr). Der Code enthält seit 1.5.0 auch Fächer und Plätze für die Fächer-Ansicht der Webseite.
 - **Beute:** optional, wer in Gruppe oder Raid welchen Gegenstand bekommen hat.
 - **Designs:** Klassisch (passend zu WoW), Modern, Minimal und Glas, dazu eine frei wählbare Akzentfarbe (Zahnrad oben rechts).
 
