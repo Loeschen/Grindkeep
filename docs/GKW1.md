@@ -46,7 +46,7 @@ I	<ItemID>	<Qualität>	<classID>	<subclassID>
 
 Die Formatversion bleibt `1`. Es kommen zwei neue Zeilenarten dazu; ältere Leser ignorieren unbekannte Zeilenarten. Alle bisherigen Zeilen (H, T, S, C, I, E) bleiben Feld für Feld unverändert (auch E: weiter genau Anzahl T, Anzahl S, Anzahl C).
 
-Ohne F- und P-Zeilen kommt der Code, wenn die gespeicherten Daten noch keine Plätze haben (aus 1.4.2) und seit 1.5.1 auch, wenn zwischendurch eine ältere Grindkeep-Version (1.4.x) die Bank gelesen hat: dann passen die gespeicherten Plätze nicht mehr zum Bestand. Beides gilt bis zum nächsten Öffnen der Gildenbank mit 1.5.x.
+Ohne F- und P-Zeilen kommt der Code, wenn die gespeicherten Daten noch keine Plätze haben (aus 1.4.2) und seit 1.5.1 auch, wenn zwischendurch eine andere Grindkeep-Version (1.4.x oder 1.5.0) die Bank gelesen hat und die gespeicherten Plätze nicht mehr zum Bestand passen (passen sie weiter, bleiben sie). Beides gilt bis zum nächsten Öffnen der Gildenbank mit 1.5.1 oder neuer.
 
 **Zeile F – ein gekauftes Gildenbankfach**
 

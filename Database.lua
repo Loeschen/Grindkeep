@@ -291,11 +291,14 @@ end
 --   g:      Gildendaten, fuer die "open" gilt
 --   open:   nil = unbekannt (neu pruefen), true/false
 --   sig:    Stand der Quellen beim letzten Versuch (Vorgaenge, Loot, Gildenliste)
+--   count:  Mitgliederzahl bei der letzten Pruefung (Gildenliste vollstaendig?)
+--   waiting: Gildenliste noch nicht stabil, bald erneut pruefen (Core.lua)
 --   hinted: Hinweis im Chat schon gezeigt
 --   runs:   Zahl der vollen Aufloese-Versuche (fuer die Tests)
 --   changed: der letzte Versuch hat Zuordnungen geaendert
 --   ready:   Database.OnLoad ist gelaufen
-local altState = { g = nil, open = nil, sig = nil, hinted = false, runs = 0, changed = false, ready = false }
+local altState = { g = nil, open = nil, sig = nil, count = nil, waiting = false, hinted = false, runs = 0,
+    changed = false, ready = false }
 Database.altState = altState
 
 local function ResolveMain(alts, name)
@@ -1040,15 +1043,15 @@ function Database.GetBankLayout()
     local g = GetGuildData()
     local inv = g and g.inventory
     if not inv or type(inv.tabRead) ~= "table" or type(inv.slots) ~= "table" then return nil end
-    -- Bestand neuer als die Plaetze: eine aeltere Version hat zwischendurch
-    -- die Bank gelesen (seit 1.5.1, siehe SetInventorySnapshot). Dann wie bei
-    -- Daten aus 1.4.2: keine Faecher und Plaetze, bis 1.5.x die Bank wieder
-    -- liest. Daten aus 1.5.0 haben noch kein layoutAt: dort muessen die
-    -- Plaetze jedes gelesenen Fachs zum Bestand passen (LayoutMatchesItems).
-    if inv.layoutAt ~= nil then
-        if inv.layoutAt ~= inv.scannedAt then return nil end
-    elseif not LayoutMatchesItems(inv) then
-        return nil
+    -- Bestand neuer als die Plaetze: eine andere Version (1.4.x oder 1.5.0)
+    -- hat zwischendurch die Bank gelesen (seit 1.5.1, siehe
+    -- SetInventorySnapshot), oder die Daten stammen aus 1.5.0 und haben noch
+    -- kein layoutAt. Dann gelten die Plaetze nur, wenn sie zu jedem gelesenen
+    -- Fach weiter zum Bestand passen (LayoutMatchesItems); sonst wie bei
+    -- Daten aus 1.4.2: keine Faecher und Plaetze, bis 1.5.1 die Bank wieder
+    -- liest.
+    if inv.layoutAt == nil or inv.layoutAt ~= inv.scannedAt then
+        if not LayoutMatchesItems(inv) then return nil end
     end
     local n = tonumber(inv.tabCount) or 0
     local list, anyRead = {}, false
@@ -1628,28 +1631,40 @@ end
 -- ============================================================
 local SCHEMA_VERSION = 6 -- 3: Vorgangszaehler je Spieler (txCount); 4: einheitliche Namen (Vorname, Forever); 5: Geister-Eintraege entfernen; 6: volle Namen (Nachnamen bleiben)
 
--- Umstieg 1.4.1 -> 1.4.2: Twink-Zuordnungen wurden auf den Vornamen gekuerzt
--- ("Anna"). Gibt es in den gespeicherten Daten genau EINEN vollen Namen mit
--- diesem Vornamen, wird er wieder eingesetzt. Ist es nicht eindeutig (zwei
--- "Anna ..."), bleibt der Vorname stehen.
--- Seit 1.5.1 auch spaeter (siehe ShortAltsOpen): Quellen sind Bankvorgaenge,
--- Loot, die Gildenliste und volle Namen, die schon in den Zuordnungen stehen.
--- Als Kurzname gilt jeder Name ohne Leerzeichen. Ein Kurzname passt zu einem
--- vollen Namen, wenn er seinem Vornamen (mit Realm) entspricht ODER dem
--- Schluessel, den 1.4.1 fuer ihn gebildet hat (dort wurde "Anna Meier-Schulz"
--- als "Anna-Schulz" gefuehrt, siehe Key141). Aufgeloest wird nur bei genau
--- einem passenden vollen Namen - nie geraten. Steht unter dem vollen Namen
--- schon eine Zuordnung, gewinnt sie; der Eintrag mit dem Kurznamen entfaellt.
--- Rueckgabe: nicht eindeutige Kurznamen, Kurznamen ohne jeden Treffer (beide
--- sortiert), ob sich etwas geaendert hat, ob es ueberhaupt volle Namen gibt.
+-- Twink-Zuordnungen mit Kurznamen aus 1.4.1 (seit 1.5.1, ersetzt die
+-- Umstellung beim Laden aus 1.4.2/1.5.0): 1.4.1 hat Twink und Main unter
+-- seinem Schluessel gespeichert (Key141: Vorname, bei einem Bindestrich-
+-- Anhang "Vorname-Anhang", also "Anna-Schulz" fuer "Anna Meier-Schulz").
+-- Regeln:
+--   - Beim Laden wird nichts aufgeloest (Database.OnLoad). Aufgeloest wird
+--     nur ueber ResolveShortAlts, nur fuer die Gilde, in der der Charakter
+--     gerade ist, und nur mit deren Gildenliste.
+--   - Ein Kurzname passt NUR zu einem vollen Namen, fuer den 1.4.1 genau
+--     diesen Schluessel gebildet haette (Key141(voller Name) == Kurzname).
+--     "Anna" passt zu "Anna Krause", nicht zu "Anna Meier-Schulz".
+--   - Quellen: Bankvorgaenge, Loot, volle Namen in den Zuordnungen und die
+--     Gildenliste. Aufgeloest wird nur bei genau EINEM passenden vollen
+--     Namen - nie geraten.
+--   - Zielen ein Kurzname und eine vorhandene volle Zuordnung (oder zwei
+--     Kurznamen) auf denselben vollen Namen, wird nur zusammengelegt, wenn
+--     sie denselben Main haben. Sonst bleibt der Kurzname stehen und gilt
+--     als nicht eindeutig - nichts wird still geloescht.
+-- Als Kurzname gilt jeder Name ohne Leerzeichen.
 local function IsShortName(n)
     return type(n) == "string" and n ~= "" and n ~= "?" and not n:find(" ", 1, true)
 end
 Database.IsShortName = IsShortName
 
+-- Eigener Realm genau wie in 1.4.1 (dort OwnRealm in Database.lua)
+local function OwnRealm141()
+    local r = GetNormalizedRealmName and GetNormalizedRealmName() or nil
+    if type(r) ~= "string" or r == "" then return nil end
+    return (r:gsub("[%s%-]", ""))
+end
+
 -- Schluessel, wie ihn 1.4.1 (Database.NameKey dort) gebildet hat: Vorname,
 -- dazu "-<Anhang>" nach dem letzten Bindestrich, wenn der Anhang nicht der
--- eigene Realm ist.
+-- eigene Realm ist. Zeile fuer Zeile wie dort.
 local function Key141(name)
     if type(name) ~= "string" then return nil end
     name = name:gsub("^%s+", ""):gsub("%s+$", "")
@@ -1659,79 +1674,95 @@ local function Key141(name)
     base = FirstWord(base)
     if realm then
         realm = realm:gsub("%s", "")
-        local own = _G.GrindkeepNames.OwnRealm()
+        local own = OwnRealm141()
         if realm ~= "" and realm ~= own then return base .. "-" .. realm end
     end
     return base
 end
 Database.Key141 = Key141
 
-local function ExpandShortAltNames(g)
-    local fullByFirst = {}
+-- g: Gildendaten, roster: Liste der Namen aus der Gildenliste DIESER Gilde
+-- (oder nil). Rueckgabe: Einstufung der Kurznamen (Name -> "ambiguous"
+-- oder "missing"; aufgeloeste fehlen), ob sich etwas geaendert hat, ob es
+-- ueberhaupt volle Namen gibt.
+local function ExpandShortAltNames(g, roster)
+    local byKey = {}
     local anyFull = false
-    local function add(slot, key)
-        if not slot or slot == "" then return end
-        fullByFirst[slot] = fullByFirst[slot] or {}
-        fullByFirst[slot][key] = true
-    end
     local function seen(name)
         local key = NameKey(name)
         if type(key) ~= "string" or key == "" or key == "?" then return end
         if not key:find(" ", 1, true) then return end -- nur volle Namen
         anyFull = true
-        -- Realm nur ueber Names.Split abtrennen: "Meier-Schulz" ist kein Realm
-        local base, realm = _G.GrindkeepNames.Split(key)
-        add(FirstWord(base) .. (realm and ("-" .. realm) or ""), key)
-        add(Key141(name), key) -- wie 1.4.1 den Namen aus dieser Quelle fuehrte
-        add(Key141(key), key)
+        -- wie 1.4.1 den Namen aus dieser Quelle gefuehrt hat (roh und als
+        -- Schluessel; beides ergibt fast immer dasselbe)
+        for _, k in ipairs({ Key141(name) or "", Key141(key) or "" }) do
+            if k ~= "" then
+                byKey[k] = byKey[k] or {}
+                byKey[k][key] = true
+            end
+        end
     end
     for _, tx in ipairs(g.transactions or {}) do seen(tx.player) end
     for _, e in ipairs(g.loot or {}) do seen(e.recipient) end
-    if IsInGuild and IsInGuild() and GetNumGuildMembers and GetGuildRosterInfo then
-        for i = 1, GetNumGuildMembers() or 0 do seen((GetGuildRosterInfo(i))) end
-    end
+    for _, n in ipairs(roster or {}) do seen(n) end
     for alt, main in pairs(g.alts or {}) do seen(alt); seen(main) end
 
-    local ambiguous, missing = {}, {}
-    local function expand(name)
-        if not IsShortName(name) then return name end
-        local candidates = fullByFirst[name]
-        if not candidates then
-            missing[name] = true
-            return name
-        end
+    local class = {}
+    -- Rueckgabe: der eine passende volle Name oder nil
+    local function lookup(name)
+        if not IsShortName(name) then return nil end
         local only, n = nil, 0
-        for full in pairs(candidates) do only, n = full, n + 1 end
+        for full in pairs(byKey[name] or {}) do only, n = full, n + 1 end
         if n == 1 then return only end
-        ambiguous[name] = true
-        return name
+        class[name] = (n == 0) and "missing" or "ambiguous"
+        return nil
     end
-    local fixed, changed = {}, false
-    -- Erst alles, dessen Schluessel bleibt (voller Name oder nicht
-    -- aufloesbar), dann die aufgeloesten Kurznamen - in fester Reihenfolge,
-    -- damit eine vorhandene Zuordnung unter dem vollen Namen gewinnt.
-    local later = {}
+    local function expand(name) return lookup(name) or name end
+
+    local changed = false
+    local fixed, groups, order = {}, {}, {}
     for alt, main in pairs(g.alts or {}) do
-        local a, m = expand(alt), expand(main)
+        local m = expand(main)
         if m ~= main then changed = true end
-        if a == alt then
-            fixed[a] = m
+        local full = lookup(alt)
+        if full then
+            if not groups[full] then
+                groups[full] = {}
+                table.insert(order, full)
+            end
+            table.insert(groups[full], { short = alt, main = m })
         else
-            changed = true
-            table.insert(later, { short = alt, full = a, main = m })
+            fixed[alt] = m
         end
     end
-    table.sort(later, function(x, y) return x.short < y.short end)
-    for _, e in ipairs(later) do
-        if fixed[e.full] == nil then fixed[e.full] = e.main end
+    -- Derselbe Main? Auch ueber eine Kette in den uebrigen Zuordnungen.
+    local function sameMain(a, b)
+        return a == b or ResolveMain(fixed, a) == ResolveMain(fixed, b)
+    end
+    table.sort(order)
+    for _, full in ipairs(order) do
+        local list = groups[full]
+        table.sort(list, function(x, y) return x.short < y.short end)
+        local target = fixed[full]
+        local agree = true
+        if target == nil then target = list[1].main end
+        for _, e in ipairs(list) do
+            if not sameMain(e.main, target) then agree = false end
+        end
+        if agree then
+            -- alle sagen dasselbe: unter dem vollen Namen zusammenlegen
+            if fixed[full] == nil then fixed[full] = target end
+            changed = true
+        else
+            -- widersprechende Aussagen: Kurznamen bleiben, Hinweis
+            for _, e in ipairs(list) do
+                fixed[e.short] = e.main
+                class[e.short] = "ambiguous"
+            end
+        end
     end
     g.alts = fixed
-    local list, none = {}, {}
-    for name in pairs(ambiguous) do table.insert(list, name) end
-    for name in pairs(missing) do table.insert(none, name) end
-    table.sort(list)
-    table.sort(none)
-    return list, none, changed, anyFull
+    return class, changed, anyFull
 end
 Database.ExpandShortAltNames = ExpandShortAltNames
 
@@ -1751,30 +1782,51 @@ function Database.ShortAltsOpen()
     local g = GetGuildData()
     if not g then return false end
     if altState.g ~= g or altState.open == nil then
-        if altState.g ~= g then altState.sig = nil end
+        if altState.g ~= g then altState.sig, altState.count = nil, nil end
         altState.g = g
         altState.open = HasShortAlts(g)
     end
     return altState.open
 end
 
--- Kurznamen erneut aufloesen, sobald die Gildenliste Daten hat (seit 1.5.1;
--- Core.lua ruft das entprellt nach GUILD_ROSTER_UPDATE auf). Unabhaengig von
--- schemaVersion: auch Daten, die 1.5.0 schon umgestellt hat. Ein neuer
--- Versuch nur, wenn sich Vorgaenge, Loot oder Gildenliste seitdem geaendert
--- haben. Rueckgabe beim ersten Versuch dieser Sitzung, der etwas Offenes
--- findet: Liste nicht eindeutiger und Liste nicht gefundener Kurznamen
--- (fuer den Hinweis im Chat, einmal je Sitzung); sonst nil.
+-- Kurznamen aufloesen (seit 1.5.1; Core.lua ruft das entprellt nach
+-- GUILD_ROSTER_UPDATE auf). Unabhaengig von schemaVersion: auch Daten, die
+-- 1.5.0 schon umgestellt hat. Erst wenn die Gildenliste vollstaendig wirkt:
+-- Mitgliederzahl > 0 und bei zwei aufeinanderfolgenden Pruefungen gleich
+-- (sonst altState.waiting = true: Core.lua prueft nach kurzer Zeit erneut).
+-- Ein neuer Versuch nur, wenn sich Vorgaenge, Loot oder Gildenliste
+-- seitdem geaendert haben. Rueckgabe beim ersten Versuch dieser Sitzung,
+-- nach dem noch etwas offen ist: Liste nicht eindeutiger und Liste nicht
+-- gefundener Kurznamen nach diesem Versuch (Endstand, fuer den Hinweis im
+-- Chat, einmal je Sitzung); sonst nil.
 function Database.ResolveShortAlts()
+    altState.waiting = false
     if not Database.ShortAltsOpen() then return nil end
     local g = altState.g
     local members = (IsInGuild and IsInGuild() and GetNumGuildMembers and GetNumGuildMembers()) or 0
-    if members <= 0 then return nil end -- Gildenliste noch leer: naechstes Ereignis abwarten
+    if members <= 0 then
+        -- Gildenliste noch leer: naechstes Ereignis abwarten
+        altState.count = nil
+        return nil
+    end
+    if altState.count ~= members then
+        -- Gildenliste kommt vielleicht noch in Teilen: erst bei gleicher Zahl
+        altState.count = members
+        altState.waiting = true
+        return nil
+    end
     local sig = #(g.transactions or {}) .. ":" .. #(g.loot or {}) .. ":" .. members
     if altState.sig == sig then return nil end
     altState.sig = sig
     altState.runs = altState.runs + 1
-    local ambiguous, missing, changed, anyFull = ExpandShortAltNames(g)
+    local roster = {}
+    if GetGuildRosterInfo then
+        for i = 1, members do
+            local n = GetGuildRosterInfo(i)
+            if type(n) == "string" then roster[#roster + 1] = n end
+        end
+    end
+    local class, changed, anyFull = ExpandShortAltNames(g, roster)
     altState.changed = changed
     if changed then
         -- wie bei der Umstellung: Zuordnungen ordnen, Uebersicht neu aufbauen
@@ -1789,6 +1841,20 @@ function Database.ResolveShortAlts()
     end
     altState.g = g
     altState.open = HasShortAlts(g)
+    -- Endstand: nur Kurznamen, die nach diesem Versuch noch dastehen
+    local ambiguous, missing, done = {}, {}, {}
+    local function note(name)
+        if not IsShortName(name) or done[name] then return end
+        done[name] = true
+        if class[name] == "ambiguous" then
+            table.insert(ambiguous, name)
+        else
+            table.insert(missing, name)
+        end
+    end
+    for alt, main in pairs(g.alts) do note(alt); note(main) end
+    table.sort(ambiguous)
+    table.sort(missing)
     if altState.hinted or (#ambiguous == 0 and #missing == 0) then return nil end
     altState.hinted = true
     return ambiguous, missing
@@ -1867,13 +1933,12 @@ function Database.OnLoad()
     -- dem neuen, sprachneutralen Kategorie-Schluessel neu aufbauen, alte
     -- Abgleich-Listen des frueheren Scan-Verfahrens entfernen.
     if (GrindkeepDB.schemaVersion or 1) < SCHEMA_VERSION then
-        local fromVersion = GrindkeepDB.schemaVersion or 1
-        Database.ambiguousAlts = {}
+        -- Kurznamen in den Twink-Zuordnungen (1.4.1) werden hier bewusst
+        -- NICHT aufgeloest (seit 1.5.1): die Gildenliste ist beim Laden meist
+        -- leer und gehoert nur zur Gilde des eingeloggten Charakters. Das
+        -- erledigt ResolveShortAlts, sobald die Gildenliste vollstaendig ist.
         for key in pairs(GrindkeepDB.guilds) do
             local g = EnsureGuildData(key)
-            if fromVersion >= 4 and fromVersion < 6 then
-                for _, name in ipairs(ExpandShortAltNames(g)) do table.insert(Database.ambiguousAlts, name) end
-            end
             NormalizeAlts(g)
             Database.PurgeGhostRecords(g)
             RebuildSummaries(g)
@@ -1889,7 +1954,8 @@ function Database.OnLoad()
         if SummaryHasShortNextToFull(g) then RebuildSummaries(g) end
     end
     -- Kurznamen in den Twink-Zuordnungen in dieser Sitzung neu pruefen
-    altState.g, altState.open, altState.sig, altState.ready = nil, nil, nil, true
+    altState.g, altState.open, altState.sig, altState.count, altState.waiting = nil, nil, nil, nil, false
+    altState.ready = true
 
     if GrindkeepDB.pruneFromNextLogin then
         return Database.PruneOldEntries(Database.GetSetting("retentionDays"))

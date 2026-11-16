@@ -2079,14 +2079,17 @@ local function RequestPendingItems()
 end
 
 -- Twink-Zuordnungen mit Kurznamen aus 1.4.1 nachholen (seit 1.5.1): beim
--- Laden ist die Gildenliste meist noch leer, ein Twink ohne eigene
--- Bankvorgaenge blieb dann als Kurzname stehen. Sobald die Gildenliste Daten
--- hat, versucht Grindkeep es erneut (2 Sekunden nach dem ersten Ereignis;
--- weitere Ereignisse in dieser Zeit loesen nichts zusaetzlich aus). Ohne
--- Kurznamen kostet ein Ereignis nur die Abfrage eines Merkers. Mit dem
--- Einlesen der Gildenbank hat das nichts zu tun.
+-- Laden wird nichts aufgeloest (die Gildenliste ist dann meist noch leer und
+-- gehoert nur zur eigenen Gilde). Sobald die Gildenliste Daten hat, prueft
+-- Grindkeep 2 Sekunden nach dem ersten Ereignis (weitere Ereignisse in dieser
+-- Zeit loesen nichts zusaetzlich aus), ob sie vollstaendig wirkt: gleiche
+-- Mitgliederzahl wie bei der Pruefung davor. Wenn nicht, folgt nach 2
+-- Sekunden die naechste Pruefung. Ohne Kurznamen kostet ein Ereignis nur die
+-- Abfrage eines Merkers. Mit dem Einlesen der Gildenbank hat das nichts zu
+-- tun.
 local ALT_RETRY_SECONDS = 2
 local altRetryPending = false
+local SafeRetryShortAlts
 local function RetryShortAlts()
     DB.altState.changed = false
     local ambiguous, missing = DB.ResolveShortAlts()
@@ -2098,22 +2101,29 @@ local function RetryShortAlts()
     end
     if DB.altState.changed and _G.GrindkeepUI and _G.GrindkeepUI.Refresh then _G.GrindkeepUI.Refresh() end
 end
+local function ScheduleShortAlts()
+    if altRetryPending then return end
+    if C_Timer and C_Timer.After then
+        altRetryPending = true
+        C_Timer.After(ALT_RETRY_SECONDS, SafeRetryShortAlts)
+    else
+        SafeRetryShortAlts()
+    end
+end
 -- Eigener Schutz statt Guarded: ein Fehler hier darf kein Einlesen beenden
-local function SafeRetryShortAlts()
+SafeRetryShortAlts = function()
     altRetryPending = false
     local ok, err = pcall(RetryShortAlts)
     if not ok then Print(tostring(err)) end
+    -- Gildenliste noch nicht stabil: nachpruefen (nur mit Timer, sonst
+    -- beim naechsten Ereignis)
+    if ok and DB.altState.waiting and C_Timer and C_Timer.After then ScheduleShortAlts() end
 end
 local altFrame = CreateFrame("Frame")
 altFrame:RegisterEvent("GUILD_ROSTER_UPDATE")
 altFrame:SetScript("OnEvent", function()
     if altRetryPending or not DB.ShortAltsOpen() then return end
-    altRetryPending = true
-    if C_Timer and C_Timer.After then
-        C_Timer.After(ALT_RETRY_SECONDS, SafeRetryShortAlts)
-    else
-        SafeRetryShortAlts()
-    end
+    ScheduleShortAlts()
 end)
 
 frame:SetScript("OnEvent", function(self, event, ...)

@@ -254,21 +254,11 @@ test("Beute: Duplikat trotz Realm erkannt, Nachnamen getrennt", function()
     eq(#g.loot - before, 2, "neue Loot-Eintraege")
 end)
 
-test("Umstieg 1.4.1 -> 1.4.2: gekuerzte Twink-Namen werden wieder voll", function()
-    local g = DB.GetGuildData()
-    g.alts = { ["Twinkie"] = "Krutolo", ["Anna"] = "Krutolo" } -- so speicherte 1.4.1
-    GrindkeepDB.schemaVersion = 5
-    DB.OnLoad()
-    eq(GrindkeepDB.schemaVersion, 6, "Schema")
-    eq(g.alts["Twinkie"], "Krutolo Zitterhand", "eindeutiger Main wieder voll")
-    eq(g.alts["Anna"], "Krutolo Zitterhand", "mehrdeutiger Twink bleibt als Vorname stehen")
-    eq(table.concat(DB.ambiguousAlts, ","), "Anna", "Hinweis auf mehrdeutige Namen")
-    g.alts = {}
-end)
-
 -- ------------------------------------------------------------
--- 1.5.1: Twink-Zuordnungen mit Kurznamen aus 1.4.1 nachholen, sobald die
--- Gildenliste Daten hat (Fund der Pruefung: beim Laden ist sie meist leer)
+-- 1.5.1: Twink-Zuordnungen mit Kurznamen aus 1.4.1. Beim Laden wird nichts
+-- aufgeloest; erst wenn die Gildenliste der eigenen Gilde vollstaendig wirkt
+-- (gleiche Mitgliederzahl bei zwei Pruefungen), und nur ueber den Schluessel,
+-- den 1.4.1 gebildet haette (Key141).
 -- ------------------------------------------------------------
 local fullRoster = Stub.roster
 local function WithRoster(extra)
@@ -277,10 +267,17 @@ local function WithRoster(extra)
     for _, n in ipairs(extra or {}) do r[#r + 1] = { name = rosterName(n), rank = 5 } end
     return r
 end
--- Gildenlisten-Ereignis wie im Spiel, dann die Entprellung ablaufen lassen
+-- Gildenliste aus rohen Namen (ohne Realm, wie im Forever-Client)
+local function RawRoster(names)
+    local r = {}
+    for _, n in ipairs(names) do r[#r + 1] = { name = n, rank = 5 } end
+    return r
+end
+-- Gildenlisten-Ereignis wie im Spiel, dann Entprellung und Nachpruefung
+-- (2 + 2 Sekunden) ablaufen lassen
 local function RosterEvent(times)
     for _ = 1, times or 1 do Stub.Fire("GUILD_ROSTER_UPDATE") end
-    Stub.Advance(3)
+    Stub.Advance(5)
 end
 -- Neue "Sitzung": Daten laden wie beim Einloggen (ADDON_LOADED), Hinweis
 -- wieder frei
@@ -307,6 +304,57 @@ local function AltsText(g)
     table.sort(keys)
     return table.concat(keys, ";")
 end
+-- Eigene Vorgaenge und Loot fuer einen Test, danach zurueck
+local function WithTx(players, fn)
+    local g = DB.GetGuildData()
+    local savedTx, savedLoot = g.transactions, g.loot
+    g.transactions, g.loot = {}, {}
+    for i, p in ipairs(players) do
+        g.transactions[i] = { id = 900000 + i, ts = Stub.now - i, player = p, kind = "item", action = "withdraw",
+            itemID = 2770, count = 1, tab = 1 }
+    end
+    local ok, err = pcall(fn, g)
+    g.transactions, g.loot = savedTx, savedLoot
+    DB.RebuildSummaries(g)
+    g.alts = {}
+    Stub.roster = fullRoster
+    if not ok then error(err, 0) end
+end
+
+test("1.5.1: Key141 bildet den Schluessel genau wie 1.4.1", function()
+    -- Werte aus Database.NameKey von 1.4.1 (eigener Realm: Testrealm)
+    local cases = {
+        { "Anna Krause", "Anna" },
+        { "Anna Meier-Schulz", "Anna-Schulz" },
+        { "Anna Krause-Testrealm", "Anna" },
+        { "Anna Meier-Schulz-Testrealm", "Anna" },
+        { "Anna Krause-Fremdrealm", "Anna-Fremdrealm" },
+        { "Anna Krause-Fremd Realm", "Anna-FremdRealm" },
+        { "Krutolo", "Krutolo" },
+        { "Krutolo-Testrealm", "Krutolo" },
+        { "  Anna   Krause  ", "Anna" },
+        { "Gro'mash Blutfaust", "Gro'mash" },
+        { "Ülfrida Zornherz", "Ülfrida" },
+        { "Ülfrida Zorn-Herz", "Ülfrida-Herz" },
+    }
+    for _, c in ipairs(cases) do eq(DB.Key141(c[1]), c[2], c[1]) end
+    eq(DB.Key141("?"), nil, "?")
+    eq(DB.Key141(""), nil, "leer")
+end)
+
+test("1.5.1: Daten aus 1.4.1 (Schema 5): Laden loest nichts auf, auch mit Gildenliste", function()
+    Stub.roster = WithRoster({ "Kleinkrut Zitterhand" })
+    local g = LoadSession({ ["Kleinkrut"] = "Krutolo", ["Kettchen"] = "Kleinkrut" }, 5)
+    eq(GrindkeepDB.schemaVersion, 6, "Schema")
+    eq(AltsText(g), "Kettchen=Krutolo;Kleinkrut=Krutolo", "nach dem Laden nur geordnet, Kurznamen bleiben")
+    eq(#Stub.printed, 0, "kein Hinweis beim Laden")
+    RosterEvent()
+    eq(DB.GetMain("Kleinkrut Zitterhand"), "Krutolo Zitterhand", "nach der Gildenliste aufgeloest")
+    eq(AltsText(g), "Kettchen=Krutolo Zitterhand;Kleinkrut Zitterhand=Krutolo Zitterhand", "Endstand")
+    eq(Printed("CORE_ALTS_UNMATCHED"), "Kettchen", "Hinweis nur mit dem, was offen bleibt")
+    g.alts = {}
+    Stub.roster = fullRoster
+end)
 
 test("1.5.1: Daten aus 1.4.1 (Schema 5), Gildenliste beim Laden leer, danach geliefert", function()
     Stub.roster = {}
@@ -323,6 +371,7 @@ test("1.5.1: Daten aus 1.4.1 (Schema 5), Gildenliste beim Laden leer, danach gel
     eq(Printed("CORE_ALTS_UNMATCHED"), nil, "kein Hinweis: nichts offen")
     eq(DB.ShortAltsOpen(), false, "danach nichts mehr offen")
     g.alts = {}
+    Stub.roster = fullRoster
 end)
 
 test("1.5.1: Daten, die 1.5.0 schon umgestellt hat (Schema 6, Kurzname steht noch)", function()
@@ -334,6 +383,88 @@ test("1.5.1: Daten, die 1.5.0 schon umgestellt hat (Schema 6, Kurzname steht noc
     eq(DB.GetMain("Kleinkrut Zitterhand"), "Krutolo Zitterhand", "Zuordnung wirkt")
     eq(AltsText(g), "Kleinkrut Zitterhand=Krutolo Zitterhand", "nur noch voller Name")
     g.alts = {}
+    Stub.roster = fullRoster
+end)
+
+test("1.5.1: gleicher Vorname - Anna (ohne Vorgaenge) und Anna Meier-Schulz, Gildenliste beim Laden leer", function()
+    WithTx({ "Anna Meier-Schulz", "Brakk Felsbrecher", "Mara Funkenflug", "Krutolo Zitterhand" }, function()
+        Stub.roster = {}
+        -- so speicherte 1.4.1: SetAlt("Anna Krause", "Brakk Felsbrecher") und
+        -- SetAlt("Anna Meier-Schulz", "Mara Funkenflug")
+        local g = LoadSession({ ["Anna"] = "Brakk", ["Anna-Schulz"] = "Mara" }, 5)
+        eq(AltsText(g), "Anna-Schulz=Mara;Anna=Brakk", "nach dem Laden unveraendert")
+        RosterEvent()
+        eq(AltsText(g), "Anna-Schulz=Mara;Anna=Brakk", "Gildenliste leer: unveraendert")
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Anna Krause", "Anna Meier-Schulz", "Brakk Felsbrecher",
+            "Mara Funkenflug" })
+        RosterEvent()
+        eq(AltsText(g), "Anna Krause=Brakk Felsbrecher;Anna Meier-Schulz=Mara Funkenflug", "beide richtig, nichts geloescht")
+        eq(DB.GetMain("Anna Krause"), "Brakk Felsbrecher", "Anna Krause")
+        eq(DB.GetMain("Anna Meier-Schulz"), "Mara Funkenflug", "Anna Meier-Schulz")
+        eq(#Stub.printed, 0, "kein Hinweis: nichts offen")
+    end)
+end)
+
+test("1.5.1: Anna Krause fehlt in Gildenliste und Bank: Anna bleibt, nie auf Anna Meier-Schulz geraten", function()
+    WithTx({ "Anna Meier-Schulz", "Brakk Felsbrecher", "Mara Funkenflug" }, function()
+        Stub.roster = RawRoster({ "Anna Meier-Schulz", "Brakk Felsbrecher", "Mara Funkenflug" })
+        local g = LoadSession({ ["Anna"] = "Brakk", ["Anna-Schulz"] = "Mara" }, 5)
+        RosterEvent()
+        eq(AltsText(g), "Anna Meier-Schulz=Mara Funkenflug;Anna=Brakk Felsbrecher", "Anna bleibt als Kurzname")
+        eq(DB.GetMain("Anna Meier-Schulz"), "Mara Funkenflug", "Anna Meier-Schulz richtig")
+        eq(Printed("CORE_ALTS_UNMATCHED"), "Anna", "Hinweis ohne Treffer")
+        eq(Printed("CORE_ALTS_AMBIGUOUS"), nil, "kein zweiter Hinweis")
+    end)
+end)
+
+test("1.5.1: Gildenliste in Teilen - aufgeloest erst bei stabiler Zahl, Hinweis mit dem Endstand", function()
+    WithTx({ "Krutolo Zitterhand" }, function()
+        Stub.roster = {}
+        local g = LoadSession({ ["Kleinkrut"] = "Krutolo", ["Geistling"] = "Krutolo" }, 5)
+        local runs = DB.altState.runs
+        Stub.roster = RawRoster({ "Krutolo Zitterhand" })
+        Stub.Fire("GUILD_ROSTER_UPDATE")
+        Stub.Advance(2.5) -- erste Pruefung: 1 Mitglied, noch nicht bestaetigt
+        eq(DB.altState.runs, runs, "nach Teil 1 kein Versuch")
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Anna Krause", "Kleinkrut Zitterhand" })
+        Stub.Fire("GUILD_ROSTER_UPDATE")
+        Stub.Advance(2) -- zweite Pruefung: 3 Mitglieder, anders als zuvor
+        eq(DB.altState.runs, runs, "Zahl geaendert: noch kein Versuch")
+        eq(#Stub.printed, 0, "noch kein Hinweis")
+        Stub.Advance(2) -- dritte Pruefung: Zahl gleich
+        eq(DB.altState.runs, runs + 1, "jetzt ein Versuch")
+        eq(AltsText(g), "Geistling=Krutolo Zitterhand;Kleinkrut Zitterhand=Krutolo Zitterhand", "Endstand")
+        eq(Printed("CORE_ALTS_UNMATCHED"), "Geistling", "Hinweis nennt nur, was offen bleibt")
+        eq(Stub.PendingTimers(), 0, "danach nichts mehr eingeplant")
+    end)
+end)
+
+test("1.5.1: zwei Gilden in den Daten - nur die eigene wird aufgeloest, mit ihrer Gildenliste", function()
+    local otherKey = "Zweite Gilde-" .. Stub.realm
+    local savedInfo = _G.GetGuildInfo
+    local ok, err = pcall(function()
+        GrindkeepDB.guilds[otherKey] = nil
+        local other = DB.EnsureGuildData(otherKey)
+        other.alts = { ["Kleinkrut"] = "Zoltan" }
+        Stub.roster = WithRoster({ "Kleinkrut Zitterhand", "Zoltan Schattenfell" })
+        local g = LoadSession({ ["Kleinkrut"] = "Krutolo" }, 5)
+        eq(AltsText(other), "Kleinkrut=Zoltan", "andere Gilde nach dem Laden unberuehrt")
+        RosterEvent()
+        eq(AltsText(g), "Kleinkrut Zitterhand=Krutolo Zitterhand", "eigene Gilde aufgeloest")
+        eq(AltsText(other), "Kleinkrut=Zoltan", "andere Gilde unberuehrt, nicht mit fremder Gildenliste")
+        -- Einloggen mit einem Charakter der anderen Gilde
+        _G.GetGuildInfo = function() return "Zweite Gilde", "Mitglied", 3, nil end
+        Stub.roster = RawRoster({ "Zoltan Schattenfell", "Kleinkrut Grauhaar", "Brakk Steinfaust" })
+        LoadSession(other.alts, 6)
+        RosterEvent()
+        eq(AltsText(other), "Kleinkrut Grauhaar=Zoltan Schattenfell", "andere Gilde mit ihrer eigenen Gildenliste")
+        eq(AltsText(g), "Kleinkrut Zitterhand=Krutolo Zitterhand", "eigene Gilde bleibt")
+    end)
+    _G.GetGuildInfo = savedInfo
+    GrindkeepDB.guilds[otherKey] = nil
+    DB.GetGuildData().alts = {}
+    Stub.roster = fullRoster
+    if not ok then error(err, 0) end
 end)
 
 test("1.5.1: 1.4.1-Schluessel mit Bindestrich-Nachnamen (Anna-Schulz)", function()
@@ -346,40 +477,83 @@ test("1.5.1: 1.4.1-Schluessel mit Bindestrich-Nachnamen (Anna-Schulz)", function
     g.alts = {}
 end)
 
-test("1.5.1: nicht eindeutiger Vorname bleibt, Hinweis einmal nach der Gildenliste", function()
+test("1.5.1: nicht eindeutiger Kurzname bleibt, Hinweis einmal nach der Gildenliste", function()
     Stub.roster = {}
-    local g = LoadSession({ ["Anna"] = "Krutolo Zitterhand" }, 6)
+    local g = LoadSession({ ["Rolf"] = "Krutolo Zitterhand" }, 6)
     eq(Printed("CORE_ALTS_AMBIGUOUS"), nil, "kein Hinweis vor der Gildenliste")
-    Stub.roster = WithRoster()
+    Stub.roster = WithRoster({ "Rolf Eisenfaust", "Rolf Sturmwind" })
     RosterEvent()
-    eq(g.alts["Anna"], "Krutolo Zitterhand", "bleibt stehen, nicht geraten")
-    eq(Printed("CORE_ALTS_AMBIGUOUS"), "Anna", "Hinweis nennt den Namen")
+    eq(g.alts["Rolf"], "Krutolo Zitterhand", "bleibt stehen, nicht geraten")
+    eq(Printed("CORE_ALTS_AMBIGUOUS"), "Rolf", "Hinweis nennt den Namen")
     eq(Printed("CORE_ALTS_UNMATCHED"), nil, "nicht als 'ohne Treffer' gemeldet")
     Stub.printed = {}
-    Stub.roster = WithRoster({ "Mara Funkenflug" }) -- Gildenliste aendert sich
+    Stub.roster = WithRoster({ "Rolf Eisenfaust", "Rolf Sturmwind", "Mara Funkenflug" }) -- Gildenliste aendert sich
     RosterEvent()
     eq(Printed("CORE_ALTS_AMBIGUOUS"), nil, "nur einmal je Sitzung")
     g.alts = {}
+    Stub.roster = fullRoster
 end)
 
 test("1.5.1: Name nirgends gefunden bleibt, eigener Hinweis", function()
-    Stub.roster = WithRoster()
-    local g = LoadSession({ ["Geistling"] = "Krutolo Zitterhand", ["Anna"] = "Krutolo Zitterhand" }, 6)
+    Stub.roster = WithRoster({ "Rolf Eisenfaust", "Rolf Sturmwind" })
+    local g = LoadSession({ ["Geistling"] = "Krutolo Zitterhand", ["Rolf"] = "Krutolo Zitterhand" }, 6)
     RosterEvent()
     eq(g.alts["Geistling"], "Krutolo Zitterhand", "bleibt stehen")
     eq(Printed("CORE_ALTS_UNMATCHED"), "Geistling", "Hinweis ohne Treffer")
-    eq(Printed("CORE_ALTS_AMBIGUOUS"), "Anna", "Hinweis nicht eindeutig")
+    eq(Printed("CORE_ALTS_AMBIGUOUS"), "Rolf", "Hinweis nicht eindeutig")
     truthy(GrindkeepLocale["CORE_ALTS_UNMATCHED"] ~= "CORE_ALTS_UNMATCHED", "Text vorhanden")
     g.alts = {}
+    Stub.roster = fullRoster
 end)
 
-test("1.5.1: vorhandene Zuordnung unter dem vollen Namen gewinnt", function()
+test("1.5.1: vorhandene Zuordnung unter dem vollen Namen - gleicher Main: zusammengelegt", function()
+    Stub.roster = {}
+    local g = LoadSession({ ["Kleinkrut"] = "Krutolo", ["Kleinkrut Zitterhand"] = "Krutolo Zitterhand" }, 6)
+    Stub.roster = WithRoster({ "Kleinkrut Zitterhand" })
+    RosterEvent()
+    eq(AltsText(g), "Kleinkrut Zitterhand=Krutolo Zitterhand", "dieselbe Aussage nur einmal")
+    eq(#Stub.printed, 0, "kein Hinweis")
+    g.alts = {}
+    Stub.roster = fullRoster
+end)
+
+test("1.5.1: vorhandene Zuordnung unter dem vollen Namen - anderer Main: nichts geloescht, Hinweis", function()
     Stub.roster = {}
     local g = LoadSession({ ["Kleinkrut"] = "Anna Krause", ["Kleinkrut Zitterhand"] = "Krutolo Zitterhand" }, 6)
     Stub.roster = WithRoster({ "Kleinkrut Zitterhand" })
     RosterEvent()
-    eq(AltsText(g), "Kleinkrut Zitterhand=Krutolo Zitterhand", "volle Zuordnung bleibt, Kurzname entfaellt")
+    eq(AltsText(g), "Kleinkrut Zitterhand=Krutolo Zitterhand;Kleinkrut=Anna Krause", "beide Aussagen bleiben")
+    eq(Printed("CORE_ALTS_AMBIGUOUS"), "Kleinkrut", "Hinweis nicht eindeutig")
     g.alts = {}
+    Stub.roster = fullRoster
+end)
+
+test("1.5.1: von 1.5.0 falsch umgestellte Zuordnung wird nicht ueberschrieben, toter Eintrag bleibt", function()
+    WithTx({ "Anna Meier-Schulz", "Brakk Felsbrecher", "Mara Funkenflug" }, function()
+        Stub.roster = {}
+        -- so hinterliess 1.5.0 den Fall oben (Gildenliste beim Laden leer)
+        local g = LoadSession({ ["Anna Meier-Schulz"] = "Brakk Felsbrecher", ["Anna-Schulz"] = "Mara Funkenflug" }, 6)
+        Stub.roster = RawRoster({ "Anna Krause", "Anna Meier-Schulz", "Brakk Felsbrecher", "Mara Funkenflug" })
+        RosterEvent()
+        eq(AltsText(g), "Anna Meier-Schulz=Brakk Felsbrecher;Anna-Schulz=Mara Funkenflug", "nichts geloescht")
+        eq(Printed("CORE_ALTS_AMBIGUOUS"), "Anna-Schulz", "Hinweis nennt den Eintrag")
+    end)
+end)
+
+test("1.5.1: zwei Kurznamen auf denselben vollen Namen: nur bei gleichem Main zusammengelegt", function()
+    -- Mit eigenem Realm am Namen bildete 1.4.1 fuer Anna Meier-Schulz den
+    -- Schluessel "Anna", ohne Realm "Anna-Schulz"; Anna Krause gibt es hier nicht
+    WithTx({ "Anna Meier-Schulz-" .. Stub.realm, "Brakk Felsbrecher", "Mara Funkenflug" }, function()
+        Stub.roster = RawRoster({ "Anna Meier-Schulz", "Brakk Felsbrecher", "Mara Funkenflug" })
+        local g = LoadSession({ ["Anna"] = "Brakk", ["Anna-Schulz"] = "Mara" }, 6)
+        RosterEvent()
+        eq(AltsText(g), "Anna-Schulz=Mara Funkenflug;Anna=Brakk Felsbrecher", "verschiedener Main: beide bleiben")
+        eq(Printed("CORE_ALTS_AMBIGUOUS"), "Anna, Anna-Schulz", "Hinweis nennt beide")
+        g = LoadSession({ ["Anna"] = "Brakk", ["Anna-Schulz"] = "Brakk" }, 6)
+        RosterEvent()
+        eq(AltsText(g), "Anna Meier-Schulz=Brakk Felsbrecher", "gleicher Main: zusammengelegt")
+        eq(#Stub.printed, 0, "kein Hinweis")
+    end)
 end)
 
 test("1.5.1: nichts offen - Gildenlisten-Ereignisse loesen keine Arbeit aus", function()
@@ -399,6 +573,7 @@ test("1.5.1: nichts offen - Gildenlisten-Ereignisse loesen keine Arbeit aus", fu
     eq(DB.altState.runs, runs + 1, "ein Versuch fuer zehn Ereignisse")
     RosterEvent(10)
     eq(DB.altState.runs, runs + 1, "unveraenderte Quellen: kein weiterer Versuch")
+    eq(Stub.PendingTimers(), 0, "nichts mehr eingeplant")
     g.alts = {}
 end)
 
@@ -424,20 +599,22 @@ test("1.5.1: Namen ohne Leerzeichen ueberall (Retail): kein Hinweis, danach Ruhe
     g.transactions, g.loot = savedTx, savedLoot
     DB.RebuildSummaries(g)
     g.alts = {}
+    Stub.roster = fullRoster
     if not ok then error(err, 0) end
 end)
 
 test("1.5.1: zweimal laden aendert nichts", function()
     Stub.roster = {}
-    local g = LoadSession({ ["Kleinkrut"] = "Krutolo", ["Anna"] = "Krutolo", ["Geistling"] = "Krutolo" }, 5)
-    Stub.roster = WithRoster({ "Kleinkrut Zitterhand" })
+    local g = LoadSession({ ["Kleinkrut"] = "Krutolo", ["Rolf"] = "Krutolo", ["Geistling"] = "Krutolo" }, 5)
+    Stub.roster = WithRoster({ "Kleinkrut Zitterhand", "Rolf Eisenfaust", "Rolf Sturmwind" })
     RosterEvent()
     local first = AltsText(g)
-    eq(first, "Anna=Krutolo Zitterhand;Geistling=Krutolo Zitterhand;Kleinkrut Zitterhand=Krutolo Zitterhand", "nach dem ersten Laden")
+    eq(first, "Geistling=Krutolo Zitterhand;Kleinkrut Zitterhand=Krutolo Zitterhand;Rolf=Krutolo Zitterhand", "nach dem ersten Laden")
     LoadSession(g.alts, GrindkeepDB.schemaVersion)
     RosterEvent()
     eq(AltsText(g), first, "nach dem zweiten Laden")
     g.alts = {}
+    Stub.roster = fullRoster
 end)
 
 test("1.5.1: Spieleruebersicht mit Kurznamen neben vollen Namen wird beim Laden neu aufgebaut", function()
@@ -3368,6 +3545,15 @@ test("1.5.1: Plaetze nach einem Bank-Scan mit aelterer Version gelten als nicht 
         inv.tabAt = { [1] = Stub.now - 5 }
         truthy(DB.GetBankLayout(), "Normalfall nach erneutem Speichern: Plaetze vorhanden")
         eq(fpRows(), 2, "Normalfall nach erneutem Speichern: F- und P-Zeile")
+        -- 1.4.x (oder 1.5.0) liest die Bank mit unveraendertem Inhalt: setzt
+        -- nur items, tabs und scannedAt, layoutAt passt nicht mehr - die
+        -- Plaetze passen aber weiter zum Bestand und bleiben
+        Stub.now = Stub.now + 30
+        inv.items = { [2770] = { itemID = 2770, count = 3, tabs = { [1] = 3 } } }
+        inv.scannedAt = Stub.now
+        truthy(inv.layoutAt ~= inv.scannedAt, "Kennzeichen passt nicht mehr")
+        truthy(DB.GetBankLayout(), "gleicher Inhalt: Plaetze bleiben trotz anderem Kennzeichen")
+        eq(fpRows(), 2, "gleicher Inhalt: F- und P-Zeile")
         -- 1.4.x liest die Bank: setzt nur items, tabs und scannedAt (Silbererz 2 statt 3)
         Stub.now = Stub.now + 60
         inv.items = { [2770] = { itemID = 2770, count = 2, tabs = { [1] = 2 } } }
