@@ -52,11 +52,17 @@
 local DB = _G.GrindkeepDatabase
 local L = _G.GrindkeepLocale
 local MAX_LOG = MAX_GUILDBANK_TRANSACTIONS or 25
-local TIMEOUT_SECONDS = 2.0 -- Fallback pro Tab, falls GUILDBANKLOG_UPDATE ausbleibt
--- Seit 1.5.0 (siehe "Frisch einlesen" weiter unten):
-local REFRESH_TIMEOUT = 4.0  -- Webseiten-Export: hoechstens so lange auf frische Daten warten (gesamt)
+local TIMEOUT_SECONDS = 2.0 -- je Abfrage: so lange auf die erste Antwort warten (Fallback)
+-- Seit 1.5.0 (siehe "Einlesen der Gildenbank" weiter unten):
+local SETTLE_SECONDS = 0.3   -- nach einer Antwort so lange Ruhe abwarten, erst dann lesen
+local STEP_BUDGET = TIMEOUT_SECONDS + SETTLE_SECONDS -- Zeitbedarf je Abfrage hoechstens
+local REFRESH_BASE = 2.5     -- Webseiten-Export: Gesamtlimit = REFRESH_BASE + Abfragen x STEP_BUDGET
 local DEBOUNCE_SECONDS = 1.5 -- Nachlesen so lange nach dem LETZTEN Ein-/Auszahlungs-Ereignis
-local ECHO_SECONDS = 1.0     -- Ereignisse so kurz nach eigenem Einlesen gelten als dessen Echo
+local FRESH_REUSE_SECONDS = 10 -- so lange gilt ein frisches Einlesen fuer einen weiteren Export
+local LATE_FORGET_SECONDS = 10 -- so lange wird eine verspaetete Antwort noch erwartet
+local MONEY_POLL_SECONDS = 1.0 -- Kontostand bei offener Bank so oft aus dem Client lesen (ohne Abfrage)
+local PROGRESS_SECONDS = 3.0 -- Fortschritt im Chat hoechstens so oft (nur bei laengerem Einlesen)
+local PROBE_WINDOW = 3.0     -- /gkeep bankprobe: so lange je Abfrage Ereignisse zaehlen
 
 local function Print(msg)
     print("|cff2ecc71[Grindkeep]|r " .. tostring(msg))
@@ -631,136 +637,683 @@ local function ProcessMoneyLog(confirmed)
 end
 
 -- ============================================================
--- Scan-Ablaufsteuerung: rein event-getriebene State Machine.
--- Ablauf je Ziel (Tab oder Geld-Log): Query abfeuern -> warten auf
--- GUILDBANKLOG_UPDATE -> auslesen -> naechstes Ziel. Der
--- OnUpdate-Handler ist NUR ein Fallback-Timeout, kein Taktgeber.
+-- Einlesen der Gildenbank (seit 1.5.0 neu aufgebaut)
+--
+-- Live-Fund 15.11.2026: Nach dem Oeffnen der Gildenbank 1 Gold und 20
+-- Seidenstoff eingezahlt, sofort den Webseiten-Code erzeugt - beides
+-- fehlte (gelesen wurde nur einmal beim Oeffnen). Die erste Fassung von
+-- 1.5.0 las danach bei jedem Bank-Ereignis alles neu ein und verwarf
+-- Ereignisse waehrend und bis 1 s nach dem eigenen Einlesen. Die Pruefung
+-- fand drei Schwaechen: eine Einzahlung in diesem Fenster ging verloren,
+-- bei langsamem Server oder doppelten Ereignissen schaukelte sich das
+-- Nachlesen endlos auf, und eine fremde Antwort konnte als Antwort des
+-- naechsten Fachs gelten ("frisch", obwohl alt). Deshalb gilt jetzt:
+--
+-- 1) Ein Lauf ist eine Liste von Abfragen, streng nacheinander: Inhalt
+--    eines Fachs (QueryGuildBankTab -> GUILDBANKBAGSLOTS_CHANGED), Log
+--    eines Fachs oder Geld-Log (QueryGuildBankLog -> GUILDBANKLOG_UPDATE).
+--    Die Ereignisse nennen kein Fach. Deshalb wird nach der ersten Antwort
+--    SETTLE_SECONDS lang Ruhe abgewartet (weitere Ereignisse derselben Art
+--    verlaengern das) und erst dann gelesen und weitergegangen. Bleibt die
+--    Antwort TIMEOUT_SECONDS aus, gilt die Abfrage als nicht frisch, ihre
+--    Antwort wird noch LATE_FORGET_SECONDS lang erwartet und zaehlt dann
+--    NICHT fuer die naechste Abfrage (lateOwed); weiter geht es erst, wenn
+--    die Leitung ruhig ist.
+-- 2) Am Ende jedes Laufs, nach einer Ruhezeit: Inhalt ALLER einsehbaren
+--    Faecher und alle gelesenen Logs noch einmal aus dem Speicher des
+--    Clients lesen (ohne Abfrage) - so zaehlt auch eine Antwort, die erst
+--    nach dem Weiterschalten kam.
+-- 3) Abfragen des INHALTS (deren Antwort GUILDBANKBAGSLOTS_CHANGED auch
+--    eine Einzahlung anzeigen koennte) gibt es nur beim Oeffnen, beim
+--    Webseiten-Export und auf ausdruecklichen Befehl. Nach einer Ein- oder
+--    Auszahlung (GUILDBANKBAGSLOTS_CHANGED, GUILDBANK_UPDATE_MONEY oder ein
+--    geaenderter Kontostand) liest Grindkeep entprellt den Inhalt aus dem
+--    Client-Speicher und fragt NUR die Logs der Faecher neu an, deren Inhalt
+--    sich seit dem Absenden ihrer letzten Log-Abfrage geaendert hat (beim
+--    Kontostand: das Geld-Log). Eine Log-Abfrage aendert keinen Inhalt und
+--    keinen Kontostand - ein Nachlesen kann also nie ein weiteres Nachlesen
+--    ausloesen, egal welche Ereignisse der Client schickt.
+-- 4) Ereignisse waehrend eines Laufs werden vorgemerkt; nach dem Lauf
+--    wird genau einmal (entprellt) geprueft, ob sich etwas geaendert hat.
+--    Aenderungen waehrend eines Laufs erkennt Punkt 3 ebenso: der Inhalt
+--    beim Absenden der Log-Abfrage wird gemerkt (visit.sigAtLog).
 -- ============================================================
-local scanQueue = {}
-local scanning = false
-local currentTarget = nil
-local totalNewThisRun = 0
-local timeSinceTarget = 0
-local targetHandled = false -- verhindert Doppel-Verarbeitung bei Event+Timeout-Race
-
-local AdvanceQueue -- Vorwaertsdeklaration
-
--- Ist die Gildenbank gerade geoeffnet? Ohne geoeffnete Bank liefert der
--- Server nichts Neues; ein Scan wuerde nur alte oder leere Daten lesen.
 local bankOpen = false
 
--- Zusaetzlich das Blizzard-Fenster selbst pruefen - falls ein Client
--- keines der beiden Oeffnen-Ereignisse schickt, geht der Scan trotzdem.
+-- Ist die Gildenbank gerade geoeffnet? Ohne geoeffnete Bank liefert der
+-- Server nichts Neues. Zusaetzlich das Blizzard-Fenster selbst pruefen -
+-- falls ein Client keines der beiden Oeffnen-Ereignisse schickt.
 local function IsBankOpen()
     if bankOpen then return true end
     local f = _G.GuildBankFrame
     return f ~= nil and f.IsShown ~= nil and f:IsShown() == true
 end
 
-local scanItemTabs = 0
+local function Clock()
+    return (GetTime and GetTime()) or DB.Now()
+end
+
+local function ChatSetting()
+    return DB.GetSetting("scanChatMessages")
+end
+
+local function CurrentMoney()
+    local ok, money = pcall(function() return GetGuildBankMoney and GetGuildBankMoney() end)
+    if ok and type(money) == "number" then return money end
+    return nil
+end
 
 -- Kontostand der Gildenbank merken (seit 1.4.0 beim Scan, seit 1.5.0 auch
--- bei GUILDBANK_UPDATE_MONEY und am Ende des Frisch-Einlesens). Bei offener
--- Bank haelt der Client den Betrag aktuell. Rueckgabe: true = gelesen.
+-- bei jeder Aenderung). Bei offener Bank haelt der Client den Betrag aktuell.
 local function ReadBankMoney()
     local g = DB.GetGuildData()
-    local ok, money = pcall(function() return GetGuildBankMoney and GetGuildBankMoney() end)
-    if g and ok and type(money) == "number" then
+    local money = CurrentMoney()
+    if g and money then
         g.bankMoney, g.bankMoneyAt = money, DB.Now()
         return true
     end
     return false
 end
 
-local RetryNamesLater -- Vorwaertsdeklaration (siehe RetryNames)
-
--- Seit 1.5.0: Frisch-Einlesen fuer den Webseiten-Export und das
--- Nachlesen nach Ein-/Auszahlungen (siehe "Frisch einlesen" unten).
-local refresh = nil       -- laufender Export-Lauf (hoechstens einer)
-local quietRun = false    -- eigenes Nachlesen: keine Scan-Meldungen im Chat
-local forceInvScan = false -- nach dem Log-Scan den Bestand auf jeden Fall lesen
-local OnOwnScanDone       -- Vorwaertsdeklaration
-
-local function ChatMessages()
-    return DB.GetSetting("scanChatMessages") and not quietRun
-end
-
-local function FinishScan()
-    scanning = false
-    currentTarget = nil
-    if RetryNamesLater then RetryNamesLater() end
-    if DB.SetLastLogScan then DB.SetLastLogScan(scanItemTabs) end
-    if _G.GrindkeepUI and _G.GrindkeepUI.Refresh then _G.GrindkeepUI.Refresh() end
-    if ChatMessages() then
-        Print(string.format(L["CORE_SCAN_DONE"], totalNewThisRun))
-    end
-
-    -- Direkt im Anschluss den Bestand erfassen (seit v0.8). Bewusst
-    -- danach und nicht parallel: beides fragt denselben Server, und
-    -- nacheinander bleibt nachvollziehbar, welcher Teil klemmt, falls
-    -- etwas schiefgeht. Abschaltbar ueber die Einstellungen; beim
-    -- Frisch-Einlesen (seit 1.5.0) immer.
-    local force = forceInvScan
-    forceInvScan = false
-    local started = false
-    if (DB.GetSetting("autoStockScan") or force)
-        and _G.GrindkeepScanner and _G.GrindkeepScanner.StartInventoryScan then
-        started = _G.GrindkeepScanner.StartInventoryScan() == true
-    end
-    if not started and OnOwnScanDone then OnOwnScanDone() end
-end
-
-local function FireQuery(target)
+-- Gekaufte Faecher: Liste der einsehbaren Nummern, Anzahl, Namen ALLER
+-- gekauften Faecher. Ein Fach ist ueber seine NUMMER bestimmt; der Name
+-- kann sich im Spiel aendern und wird immer frisch vom Client genommen.
+-- Bewusst nur ueberspringen, wenn der Client AUSDRUECKLICH "nicht
+-- einsehbar" meldet.
+local function ViewableTabs()
     local numTabs = (GetNumGuildBankTabs and GetNumGuildBankTabs()) or 0
-    if target.kind == "item" then
-        if QueryGuildBankTabInfo then QueryGuildBankTabInfo(target.tab) end
-        QueryGuildBankLog(target.tab)
+    local list, names = {}, {}
+    for t = 1, numTabs do
+        local viewable = true
+        if GetGuildBankTabInfo then
+            local ok, name, _, isViewable = pcall(GetGuildBankTabInfo, t)
+            if ok and isViewable == false then viewable = false end
+            if ok and type(name) == "string" then names[t] = name end
+        end
+        if viewable then table.insert(list, t) end
+    end
+    return list, numTabs, names
+end
+
+-- Inhalt eines Fachs aus dem Speicher des Clients (keine Abfrage).
+-- sigOnly: nur die Kennung des Inhalts (fuer den Vergleich), ohne Itemnamen.
+local MAX_SLOTS = MAX_GUILDBANK_SLOTS_PER_TAB or 98
+local function ReadTabMemory(tabIndex, sigOnly)
+    local mem = { slots = {}, items = {}, used = 0, incomplete = false, unresolved = 0 }
+    local sig = {}
+    if not GetGuildBankItemInfo then
+        mem.incomplete, mem.sig = true, ""
+        return mem
+    end
+    for slot = 1, MAX_SLOTS do
+        local ok, texture, count, _, _, quality = pcall(GetGuildBankItemInfo, tabIndex, slot)
+        if not ok then mem.incomplete = true break end
+        if texture and count and count > 0 then
+            local link
+            if GetGuildBankItemLink then
+                local ok2, l = pcall(GetGuildBankItemLink, tabIndex, slot)
+                if ok2 then link = l end
+            end
+            local itemID = ItemIdFromLink(link)
+            mem.used = mem.used + 1
+            sig[#sig + 1] = slot .. ":" .. tostring(itemID or link or texture) .. "x" .. tostring(count)
+            if itemID and itemID > 0 then
+                -- Platz merken (seit 1.5.0): Platznummer des Spiels, ItemID, Menge
+                mem.slots[slot] = { itemID, count }
+            else
+                -- Ein belegter Platz ohne ItemID: die Platzdaten dieses Fachs
+                -- sind nicht vollstaendig, also gar keine (nichts raten).
+                mem.incomplete = true
+            end
+            if not sigOnly then
+                if itemID then
+                    local entry = mem.items[itemID]
+                    if not entry then
+                        entry = { count = 0 }
+                        mem.items[itemID] = entry
+                    end
+                    entry.count = entry.count + count
+                    entry.itemLink = entry.itemLink or link
+                    entry.itemQuality = entry.itemQuality or quality
+                    if not entry.itemName then entry.itemName = (GetItemInfoCompat(itemID)) end
+                else
+                    -- Item-Link (noch) nicht aufloesbar - ehrlich mitzaehlen
+                    -- statt stillschweigend zu verschlucken.
+                    mem.unresolved = mem.unresolved + 1
+                end
+            end
+        end
+    end
+    mem.sig = table.concat(sig, ";")
+    return mem
+end
+
+-- Was in diesem Bankbesuch schon gelesen wurde (beim Oeffnen und
+-- Schliessen zurueckgesetzt).
+--   cacheValid[tab] = true: der Server hat den Inhalt in diesem Besuch geliefert
+--   stepRead[tab]   = Inhalt direkt nach der Antwort (Rueckfall, siehe unten)
+--   lost[tab]       = true: der Client hielt den Inhalt nicht im Speicher
+--   sigAtLog[tab]   = Inhalt beim Absenden der letzten Log-Abfrage
+--   moneyAtLog      = Kontostand beim Absenden der letzten Geld-Log-Abfrage
+--   answeredAt[key] = Zeit der letzten frischen Antwort ("inv:3", "log:3", "moneylog")
+local visit
+local lateOwed -- [Art] = { Zeitpunkte }: noch erwartete verspaetete Antworten
+local function ResetVisit()
+    visit = { cacheValid = {}, stepRead = {}, lost = {}, sigAtLog = {}, answeredAt = {}, lastMoney = CurrentMoney() }
+    lateOwed = { BAG = {}, LOG = {} }
+end
+ResetVisit()
+
+local function AddLate(kind)
+    table.insert(lateOwed[kind], Clock())
+end
+
+-- Ist dieses Ereignis eine verspaetete Antwort? Dann zaehlt sie nicht fuer
+-- die gerade laufende Abfrage.
+local function ConsumeLate(kind, now)
+    local list = lateOwed[kind]
+    if not list then return false end
+    while list[1] and now - list[1] > LATE_FORGET_SECONDS do table.remove(list, 1) end
+    if list[1] then
+        table.remove(list, 1)
+        return true
+    end
+    return false
+end
+
+local function StepKey(step)
+    if step.kind == "tab" then return "inv:" .. step.tab end
+    if step.kind == "log" then return "log:" .. step.tab end
+    return "moneylog"
+end
+
+local function EventKindOf(step)
+    return step.kind == "tab" and "BAG" or "LOG"
+end
+
+-- Abfrage abschicken. Rueckgabe: false, wenn der Client sie nicht kennt.
+local function FireStepQuery(step)
+    if step.kind == "tab" then
+        if not QueryGuildBankTab then return false end
+        QueryGuildBankTab(step.tab)
+        return true
+    end
+    if not QueryGuildBankLog then return false end
+    if step.kind == "log" then
+        QueryGuildBankLog(step.tab)
     else
         -- Das Geld-Log hat einen festen Index hinter dem letzten MOEGLICHEN
         -- Fach (so fragt es auch Blizzards eigene Gildenbank ab), nicht
         -- hinter dem letzten gekauften. Die Konstante stammt aus dem
         -- Gildenbank-Modul, das bei geoeffneter Bank geladen ist.
+        local numTabs = (GetNumGuildBankTabs and GetNumGuildBankTabs()) or 0
         local maxTabs = MAX_GUILDBANK_TABS or math.max(numTabs, 8)
         QueryGuildBankLog(maxTabs + 1)
     end
+    return true
 end
 
-AdvanceQueue = function()
-    local target = table.remove(scanQueue, 1)
-    if not target then
-        FinishScan()
+-- Bestand aus dem Speicher des Clients bilden und speichern. Nur Faecher,
+-- deren Inhalt der Server in diesem Besuch geliefert hat; fuer die uebrigen
+-- bleiben die Mengen aus dem letzten Stand (nicht als leer werten - sonst
+-- stuende nach einem Aussetzer ploetzlich alles auf der Fehlliste), aber
+-- ohne Plaetze. atRunEnd: direkt nach einem Lauf; liefert der Speicher dann
+-- fuer ein Fach gar nichts mehr, obwohl die Antwort Gegenstaende hatte, gilt
+-- die Lesung direkt nach der Antwort (der Client haelt dann nur das
+-- zuletzt abgefragte Fach im Speicher). Rueckgabe: Anzahl verschiedener
+-- Gegenstaende und nicht aufloesbarer Plaetze, oder nil (nichts gelesen).
+local function SnapshotFromMemory(atRunEnd, force)
+    local tabs, numTabs, names = ViewableTabs()
+    local accum, tabNames = {}, {}
+    local layout = { tabCount = numTabs, names = names, read = {}, slots = {} }
+    local carry, anyValid, unresolved = {}, false, 0
+    for _, t in ipairs(tabs) do
+        local mem
+        if visit.cacheValid[t] then
+            mem = ReadTabMemory(t)
+            local before = visit.stepRead[t]
+            if mem.used == 0 and before and before.used > 0 then
+                if atRunEnd then visit.lost[t] = true end
+                mem = visit.lost[t] and before or mem
+            end
+        end
+        if mem then
+            anyValid = true
+            if names[t] and names[t] ~= "" then tabNames[t] = names[t] end
+            for itemID, e in pairs(mem.items) do
+                local a = accum[itemID]
+                if not a then
+                    a = { count = 0, tabs = {} }
+                    accum[itemID] = a
+                end
+                a.count = a.count + e.count
+                a.itemLink = a.itemLink or e.itemLink
+                a.itemQuality = a.itemQuality or e.itemQuality
+                a.itemName = a.itemName or e.itemName
+                a.tabs[t] = (a.tabs[t] or 0) + e.count
+            end
+            unresolved = unresolved + mem.unresolved
+            if not mem.incomplete then
+                layout.read[t] = true
+                layout.slots[t] = mem.slots
+            end
+        else
+            carry[t] = true
+        end
+    end
+    -- force: der Lauf hat den Inhalt angefragt - auch ohne eine einzige
+    -- Antwort neu speichern (alte Mengen, aber keine alten Plaetze)
+    if not anyValid and not force then return nil end
+
+    local previous = DB.GetInventory()
+    if previous and previous.items and next(carry) then
+        for itemID, old in pairs(previous.items) do
+            for tabIndex in pairs(carry) do
+                local n = old.tabs and old.tabs[tabIndex]
+                if n and n > 0 then
+                    local entry = accum[itemID]
+                    if not entry then
+                        entry = { count = 0, tabs = {}, itemLink = old.itemLink,
+                                  itemName = old.itemName, itemQuality = old.itemQuality }
+                        accum[itemID] = entry
+                    end
+                    entry.count = entry.count + n
+                    entry.tabs[tabIndex] = (entry.tabs[tabIndex] or 0) + n
+                end
+            end
+        end
+    end
+    DB.SetInventorySnapshot(accum, tabNames, layout)
+
+    local total = 0
+    for _ in pairs(accum) do total = total + 1 end
+    return total, unresolved
+end
+
+-- Welche Logs muessen neu angefragt werden? Die Faecher, deren Inhalt im
+-- Client-Speicher sich seit dem Absenden ihrer letzten Log-Abfrage
+-- geaendert hat, und das Geld-Log, wenn sich der Kontostand geaendert hat.
+-- Faecher ohne Log-Abfrage in diesem Besuch zaehlen nicht (dann ist das
+-- Einlesen beim Oeffnen abgeschaltet).
+local function ChangedSinceLog()
+    local steps = {}
+    local tabs = ViewableTabs()
+    for _, t in ipairs(tabs) do
+        local before = visit.sigAtLog[t]
+        if before ~= nil and not visit.lost[t] and ReadTabMemory(t, true).sig ~= before then
+            table.insert(steps, { kind = "log", tab = t })
+        end
+    end
+    if visit.moneyAtLog ~= nil then
+        local m = CurrentMoney()
+        if m ~= nil and m ~= visit.moneyAtLog then table.insert(steps, { kind = "money" }) end
+    end
+    return steps
+end
+
+-- Volles Einlesen: erst der Inhalt jedes einsehbaren Fachs, dann die Logs
+-- und zuletzt das Geld-Log. Inhalt zuerst, damit beim Absenden jeder
+-- Log-Abfrage der frische Inhalt im Speicher steht (Vergleich in Punkt 3).
+local function FullSteps(withItems)
+    local tabs = ViewableTabs()
+    local steps = {}
+    if withItems then
+        for _, t in ipairs(tabs) do table.insert(steps, { kind = "tab", tab = t }) end
+    end
+    for _, t in ipairs(tabs) do table.insert(steps, { kind = "log", tab = t }) end
+    table.insert(steps, { kind = "money" })
+    return steps, tabs
+end
+
+local function RefreshLimit(nSteps)
+    return REFRESH_BASE + nSteps * STEP_BUDGET
+end
+
+-- ------------------------------------------------------------
+-- Laufsteuerung
+-- ------------------------------------------------------------
+local run = nil           -- laufendes Einlesen (hoechstens eines)
+local refresh = nil       -- wartender Webseiten-Export (hoechstens einer)
+local lastFresh = nil     -- letztes vollstaendig frisches Einlesen fuer einen Export
+local probe = nil         -- laufende /gkeep bankprobe
+local pendingTrigger = false -- Ereignis waehrend eines Laufs: danach einmal pruefen
+local debounceGen = 0     -- jede neue Einplanung macht die vorige wirkungslos
+local autoScanPending = false -- Einlesen beim Oeffnen ist eingeplant, laeuft aber noch nicht
+local moneyEvents = 0     -- GUILDBANK_UPDATE_MONEY in dieser Sitzung (fuer /gkeep bankprobe)
+local moneyEventRegistered = false
+
+local StartStep, FinishRun, ProcessStep, OnRunDone, CompleteRefresh, ScheduleCheck
+local ProbeOnEvent, ProbeTick, ProbeAbort -- siehe /gkeep bankprobe
+local RetryNamesLater -- siehe RetryNames
+
+local function RunChat(r)
+    return ChatSetting() and not r.quiet
+end
+
+-- Fehler in einem Lauf duerfen nichts haengen lassen: Lauf beenden,
+-- wartenden Export mit dem gespeicherten Stand bedienen.
+local function Guarded(fn, ...)
+    local ok, err = pcall(fn, ...)
+    if not ok then
+        Print(tostring(err))
+        run = nil
+        if refresh then pcall(CompleteRefresh, "failed") end
+    end
+end
+
+-- Fortschritt fuer die Wartemeldung ("Inhalt Fach 3 von 8")
+local progressListeners = {}
+local function ProgressText()
+    local r = run
+    if not r then return nil end
+    if r.state == "final" or not r.step then return L["PROGRESS_FINAL"] end
+    local step = r.step
+    if step.kind == "money" then return L["PROGRESS_MONEYLOG"] end
+    local n, i = 0, 0
+    for idx, s in ipairs(r.steps) do
+        if s.kind == step.kind then
+            n = n + 1
+            if idx <= r.pos then i = n end
+        end
+    end
+    return string.format(step.kind == "tab" and L["PROGRESS_ITEMS"] or L["PROGRESS_LOG"], i, n)
+end
+
+local function Progress()
+    local rf = refresh
+    if not rf then return end
+    local part = ProgressText()
+    if not part then return end
+    local text = string.format(L["REFRESH_PROGRESS"], part)
+    for _, fn in pairs(progressListeners) do pcall(fn, text) end
+    local now = Clock()
+    if now - rf.startedAt >= PROGRESS_SECONDS and now - (rf.lastProgress or rf.startedAt) >= PROGRESS_SECONDS then
+        rf.lastProgress = now
+        Print(text)
+    end
+end
+
+-- opts: purpose ("open", "export", "reread", "manual", "stock"), quiet,
+-- forRefresh (Lauf gehoert zum wartenden Export)
+local function StartRun(steps, opts)
+    local r = { steps = steps, pos = 1, purpose = opts.purpose, quiet = opts.quiet, forRefresh = opts.forRefresh,
+        startedAt = Clock(), timedOut = {}, newEntries = 0, maxLat = 0, hadItems = false, logTabs = {},
+        hadMoney = false }
+    for _, s in ipairs(steps) do
+        if s.kind == "tab" then r.hadItems = true
+        elseif s.kind == "log" then table.insert(r.logTabs, s.tab)
+        else r.hadMoney = true end
+    end
+    run = r
+    if RunChat(r) then
+        if #r.logTabs > 0 or r.hadMoney then
+            -- Anzahl der TATSAECHLICH gelesenen Faecher melden, nicht die
+            -- Gesamtzahl moeglicher Faecher.
+            Print(string.format(L["CORE_SCAN_START"], #r.logTabs))
+        elseif r.hadItems then
+            local n = 0
+            for _, s in ipairs(steps) do if s.kind == "tab" then n = n + 1 end end
+            Print(string.format(L["CORE_STOCK_SCAN_START"], n))
+        end
+    end
+    StartStep()
+    return true
+end
+
+StartStep = function()
+    local r = run
+    if not r then return end
+    local step = r.steps[r.pos]
+    r.step = step
+    if not step then
+        -- Ruhezeit vor dem letzten Abgleich: so lange, bis SETTLE_SECONDS plus
+        -- die laengste Antwortzeit dieses Laufs kein Ereignis mehr kam
+        r.state = "final"
+        r.finalQuiet = math.min(TIMEOUT_SECONDS, SETTLE_SECONDS + r.maxLat)
+        r.finalUntil = Clock() + r.finalQuiet
+        Progress()
         return
     end
-
-    currentTarget = target
-    timeSinceTarget = 0
-    targetHandled = false
-    FireQuery(target)
-    -- Kein Timer hier: wir warten jetzt einfach auf GUILDBANKLOG_UPDATE
-    -- (oder den Fallback-Timeout im OnUpdate-Handler unten).
+    r.state = "wait"
+    r.sentAt = Clock()
+    -- Stand beim Absenden merken: was sich danach aendert, steht vielleicht
+    -- nicht mehr in der Antwort und wird nachgelesen (ChangedSinceLog).
+    if step.kind == "log" then
+        visit.sigAtLog[step.tab] = ReadTabMemory(step.tab, true).sig
+    elseif step.kind == "money" then
+        visit.moneyAtLog = CurrentMoney()
+    end
+    Progress()
+    if not FireStepQuery(step) then
+        -- Ohne Abfrage-Funktion bleibt nur, zu lesen, was der Client hat
+        r.noQuery = true
+        ProcessStep(false)
+    end
 end
 
-local function ProcessCurrentTarget(confirmed)
-    if not currentTarget or targetHandled then return end
-    targetHandled = true
-
-    local n
-    if currentTarget.kind == "item" then
-        n = ProcessItemTab(currentTarget.tab, confirmed)
+ProcessStep = function(fresh)
+    local r = run
+    local step = r and r.step
+    if not step then return end
+    local key = StepKey(step)
+    if fresh then
+        visit.answeredAt[key] = r.answeredAt
+        r.maxLat = math.max(r.maxLat, r.answeredAt - r.sentAt)
     else
-        n = ProcessMoneyLog(confirmed)
+        r.timedOut[key] = true
     end
-    -- Frisch-Einlesen: nur eine echte Antwort (Ereignis) zaehlt als frisch
-    if refresh and refresh.started and confirmed then
-        refresh.fresh[currentTarget.kind == "item" and ("log:" .. currentTarget.tab) or "moneylog"] = true
+    if step.kind == "tab" then
+        if fresh or r.noQuery then
+            visit.cacheValid[step.tab] = true
+            visit.lost[step.tab] = nil
+            visit.stepRead[step.tab] = ReadTabMemory(step.tab)
+        end
+    elseif step.kind == "log" then
+        r.newEntries = r.newEntries + ProcessItemTab(step.tab, fresh)
+    else
+        r.newEntries = r.newEntries + ProcessMoneyLog(fresh)
     end
-    totalNewThisRun = totalNewThisRun + n
-    AdvanceQueue()
+    r.noQuery = nil
+    r.pos = r.pos + 1
+    StartStep()
 end
 
--- Logs mit fehlenden Namen erneut lesen (ohne neue Serverabfrage).
+FinishRun = function()
+    local r = run
+    if not r then return end
+    -- Letzter Abgleich ohne Abfrage: Inhalt aller einsehbaren Faecher und die
+    -- gelesenen Logs noch einmal aus dem Speicher des Clients. Eine Antwort,
+    -- die erst nach dem Weiterschalten kam, zaehlt so doch noch mit.
+    local total, unresolved
+    if r.hadItems or next(visit.cacheValid) then
+        total, unresolved = SnapshotFromMemory(true, r.hadItems)
+    end
+    local seenLog = {}
+    for _, t in ipairs(r.logTabs) do
+        if not seenLog[t] then
+            seenLog[t] = true
+            r.newEntries = r.newEntries + ProcessItemTab(t, not r.timedOut["log:" .. t])
+        end
+    end
+    if r.hadMoney then r.newEntries = r.newEntries + ProcessMoneyLog(not r.timedOut.moneylog) end
+    ReadBankMoney()
+    visit.lastMoney = CurrentMoney()
+
+    -- Hat sich waehrend des Laufs etwas geaendert, nachdem das Log dazu
+    -- angefragt war? Fuer einen Export einmal sofort nachlesen.
+    local changed = ChangedSinceLog()
+    if #changed > 0 and r.forRefresh and not r.followup and refresh then
+        r.followup = true
+        for _, s in ipairs(changed) do
+            table.insert(r.steps, s)
+            if s.kind == "log" then table.insert(r.logTabs, s.tab) else r.hadMoney = true end
+        end
+        refresh.deadline = refresh.deadline + #changed * STEP_BUDGET
+        StartStep()
+        return
+    end
+    if r.forRefresh and refresh then
+        for _, s in ipairs(changed) do refresh.stale[StepKey(s)] = true end
+    end
+
+    run = nil
+    if #r.logTabs > 0 and DB.SetLastLogScan then DB.SetLastLogScan(#r.logTabs) end
+    if _G.GrindkeepUI and _G.GrindkeepUI.Refresh then _G.GrindkeepUI.Refresh() end
+    if _G.GrindkeepStockUI and _G.GrindkeepStockUI.Refresh then _G.GrindkeepStockUI.Refresh() end
+    if RunChat(r) then
+        if r.hadItems and total then
+            Print(string.format(L["CORE_STOCK_SCAN_DONE"], total))
+            if unresolved and unresolved > 0 then Print(string.format(L["CORE_STOCK_UNRESOLVED"], unresolved)) end
+        end
+        if #r.logTabs > 0 or r.hadMoney then Print(string.format(L["CORE_SCAN_DONE"], r.newEntries)) end
+    end
+    -- Wenn Mindestbestaende hinterlegt sind: kurz melden, was fehlt
+    -- (nicht bei jedem stillen Nachlesen nach einer Einzahlung).
+    if r.hadItems and not r.quiet then
+        local missing = DB.GetStockList(true)
+        if #missing > 0 then Print(string.format(L["CORE_STOCK_MISSING_HINT"], #missing)) end
+    end
+    if RetryNamesLater then RetryNamesLater() end
+    if #changed > 0 or pendingTrigger then
+        pendingTrigger = false
+        ScheduleCheck()
+    end
+    OnRunDone(r)
+end
+
+-- Prueft nach einem Ereignis (entprellt): Bestand aus dem Client-Speicher,
+-- Logs nur fuer geaenderte Faecher neu anfragen.
+local function CheckForChanges()
+    if not IsBankOpen() then return end
+    if run or refresh or probe then
+        pendingTrigger = true
+        return
+    end
+    if SnapshotFromMemory(false) and _G.GrindkeepUI and _G.GrindkeepUI.Refresh then _G.GrindkeepUI.Refresh() end
+    local steps = ChangedSinceLog()
+    if #steps > 0 then StartRun(steps, { purpose = "reread", quiet = true }) end
+end
+
+ScheduleCheck = function()
+    debounceGen = debounceGen + 1
+    local gen = debounceGen
+    if not (C_Timer and C_Timer.After) then return end
+    C_Timer.After(DEBOUNCE_SECONDS, function()
+        if gen ~= debounceGen then return end -- es kam noch ein Ereignis oder die Bank ging zu
+        Guarded(CheckForChanges)
+    end)
+end
+
+-- ------------------------------------------------------------
+-- Ereignisse der Gildenbank. kind: "BAG" (GUILDBANKBAGSLOTS_CHANGED),
+-- "LOG" (GUILDBANKLOG_UPDATE), "MONEY" (GUILDBANK_UPDATE_MONEY oder ein
+-- geaenderter Kontostand).
+-- ------------------------------------------------------------
+local namesPendingCheck -- Vorwaertsdeklaration (ReprocessPending)
+
+local function OnBankEvent(kind)
+    if not IsBankOpen() then return end
+    local now = Clock()
+    if kind == "MONEY" then
+        if ReadBankMoney() then visit.lastMoney = CurrentMoney() end
+    end
+    if probe then
+        if ProbeOnEvent then ProbeOnEvent(kind) end
+        if kind ~= "LOG" then pendingTrigger = true end
+        return
+    end
+    local r = run
+    if r then
+        local st, step = r.state, r.step
+        if kind ~= "MONEY" and step and kind == EventKindOf(step) and (st == "wait" or st == "settle" or st == "drain") then
+            if ConsumeLate(kind, now) then
+                -- verspaetete Antwort einer frueheren Abfrage, nicht diese
+                if st == "drain" then r.drainUntil = now + SETTLE_SECONDS end
+                return
+            end
+            if st == "wait" then
+                r.state = "settle"
+                r.answeredAt = now
+                r.settleUntil = now + SETTLE_SECONDS
+            elseif st == "settle" then
+                r.settleUntil = now + SETTLE_SECONDS -- weiteres Ereignis: weiter abwarten
+            else
+                r.drainUntil = now + SETTLE_SECONDS
+            end
+            return
+        end
+        if st == "final" and kind ~= "MONEY" then r.finalUntil = now + r.finalQuiet end
+        if kind ~= "MONEY" and ConsumeLate(kind, now) then return end
+        if kind ~= "LOG" then pendingTrigger = true end -- Ein-/Auszahlung waehrend des Laufs: vormerken
+        return
+    end
+    if kind == "LOG" then
+        -- Antwort auf eine Log-Abfrage ist nie ein Ausloeser
+        ConsumeLate("LOG", now)
+        if namesPendingCheck then namesPendingCheck() end
+        return
+    end
+    if kind == "BAG" then ConsumeLate("BAG", now) end
+    ScheduleCheck()
+end
+
+-- ------------------------------------------------------------
+-- Zeitgeber (OnUpdate): Zeitlimit je Abfrage, Ruhezeiten, Gesamtlimit des
+-- Exports, Kontostand lesen
+-- ------------------------------------------------------------
+local moneyPollAcc = 0
+local function Tick(elapsed)
+    local now = Clock()
+    local r = run
+    if r then
+        if r.state == "wait" and now - r.sentAt >= TIMEOUT_SECONDS then
+            AddLate(EventKindOf(r.step))
+            r.state = "drain"
+            r.drainUntil = now + SETTLE_SECONDS
+            if RunChat(r) then
+                local s = r.step
+                local label = s.kind == "tab" and string.format(L["REFRESH_PART_TABITEMS"], s.tab)
+                    or s.kind == "log" and string.format(L["CORE_TIMEOUT_TAB"], s.tab) or L["CORE_TIMEOUT_MONEYLOG"]
+                Print(string.format(L["CORE_TIMEOUT"], label))
+            end
+        elseif r.state == "settle" and now >= r.settleUntil then
+            ProcessStep(true)
+        elseif r.state == "drain" and now >= r.drainUntil then
+            -- Antwort zu spaet oder gar nicht: trotzdem lesen, was der Client
+            -- hat (der Abgleich traegt nichts doppelt ein), aber nicht frisch
+            ProcessStep(false)
+        elseif r.state == "final" and now >= r.finalUntil then
+            FinishRun()
+        end
+    end
+    if refresh and refresh.deadline and now >= refresh.deadline then
+        CompleteRefresh("timeout")
+    end
+    if probe and ProbeTick then ProbeTick(now) end
+    moneyPollAcc = moneyPollAcc + (elapsed or 0)
+    if moneyPollAcc >= MONEY_POLL_SECONDS then
+        moneyPollAcc = 0
+        if IsBankOpen() then
+            -- Kontostand ohne Abfrage aus dem Client: faengt Goldbewegungen
+            -- auch dann, wenn der Client GUILDBANK_UPDATE_MONEY nicht kennt
+            local m = CurrentMoney()
+            if m ~= nil and visit.lastMoney ~= nil and m ~= visit.lastMoney then
+                visit.lastMoney = m
+                OnBankEvent("MONEY")
+            elseif m ~= nil then
+                visit.lastMoney = m
+            end
+        end
+    end
+end
+
+-- ------------------------------------------------------------
+-- Namen nachlesen (seit 1.4.2): Logs, in denen beim letzten Lesen noch
+-- Namen fehlten ("?"), werden bei geoeffneter Bank kurz danach noch einmal
+-- gelesen, dann sind die Namen meist geladen und werden nachgetragen.
+-- ------------------------------------------------------------
 local function ReprocessPending()
-    if scanning or next(namesPending) == nil or not IsBankOpen() then return end
+    if run or next(namesPending) == nil or not IsBankOpen() then return end
     local targets = {}
     for _, t in pairs(namesPending) do table.insert(targets, t) end
     for _, t in ipairs(targets) do
@@ -768,16 +1321,22 @@ local function ReprocessPending()
     end
     if _G.GrindkeepUI and _G.GrindkeepUI.Refresh then _G.GrindkeepUI.Refresh() end
 end
+namesPendingCheck = ReprocessPending
 
 local retryCount = 0
 local function RetryNames()
-    if scanning or next(namesPending) == nil or not IsBankOpen() then return end
+    if run or next(namesPending) == nil or not IsBankOpen() then return end
     ReprocessPending()
     retryCount = retryCount + 1
     if next(namesPending) ~= nil and retryCount < 3 then
-        -- Logs noch einmal anfordern; die Antwort (GUILDBANKLOG_UPDATE)
-        -- liest sie erneut, danach ein weiterer Versuch nach 5 Sekunden.
-        for _, t in pairs(namesPending) do FireQuery(t) end
+        -- Logs noch einmal anfordern; die Antwort (GUILDBANKLOG_UPDATE) ist
+        -- kein Ausloeser, sie liest nur erneut. Sie wird als erwartete Antwort
+        -- vermerkt, damit sie nicht fuer eine Abfrage eines Laufs zaehlt.
+        for _, t in pairs(namesPending) do
+            if FireStepQuery(t.kind == "money" and { kind = "money" } or { kind = "log", tab = t.tab }) then
+                AddLate("LOG")
+            end
+        end
         if C_Timer and C_Timer.After then C_Timer.After(5, RetryNames) end
     end
 end
@@ -787,363 +1346,54 @@ RetryNamesLater = function()
     if next(namesPending) ~= nil and C_Timer and C_Timer.After then C_Timer.After(5, RetryNames) end
 end
 
-local function OnLogUpdate()
-    if not scanning or not currentTarget then
-        ReprocessPending()
-        return
-    end
-    ProcessCurrentTarget(true)
-end
-
-local function StartScan()
+-- ------------------------------------------------------------
+-- Befehle /gkeep scan und /gkeep stock scan
+-- ------------------------------------------------------------
+local function CanStart(needItems)
     if not IsInGuild() then
         Print(L["CORE_NOT_IN_GUILD"])
-        return
+        return false
     end
     if not IsBankOpen() then
         Print(L["CORE_BANK_NOT_OPEN"])
-        return
+        return false
     end
-    if scanning then
+    if run or refresh or probe then
         Print(L["CORE_SCAN_RUNNING"])
-        return
+        return false
     end
-    if not GetGuildBankTransaction or not GetGuildBankMoneyTransaction then
+    if (needItems and not GetGuildBankItemInfo)
+        or (not needItems and (not GetGuildBankTransaction or not GetGuildBankMoneyTransaction)) then
         Print(L["CORE_API_MISSING"])
-        return
+        return false
     end
+    return true
+end
 
-    -- Kontostand der Gildenbank merken (fuer den Webseiten-Export, seit 1.4.0)
+-- Logs (und, wenn eingestellt, vorher der Inhalt) aller einsehbaren Faecher
+local function StartScan(purpose)
+    if not CanStart(false) then return end
     ReadBankMoney()
-
-    local numTabs = (GetNumGuildBankTabs and GetNumGuildBankTabs()) or 0
-    scanQueue = {}
-    for t = 1, numTabs do
-        -- Faecher, die der eigene Rang nicht einsehen darf, gar nicht
-        -- erst abfragen. Bewusst nur ueberspringen, wenn der Client
-        -- AUSDRUECKLICH "nicht einsehbar" meldet - vorhandene Faecher mit
-        -- leerem Log werden also ganz normal gescannt, dort faengt die
-        -- Eintragspruefung (IsUsableEntry) die leeren Platzhalter ab.
-        local skip = false
-        if GetGuildBankTabInfo then
-            local ok, _, _, isViewable = pcall(GetGuildBankTabInfo, t)
-            if ok and isViewable == false then skip = true end
-        end
-        if not skip then
-            table.insert(scanQueue, { kind = "item", tab = t })
-        end
-    end
-    scanItemTabs = #scanQueue
-    table.insert(scanQueue, { kind = "money" })
-
-    totalNewThisRun = 0
-    scanning = true
-    if ChatMessages() then
-        -- Anzahl der TATSAECHLICH gescannten Faecher melden, nicht die
-        -- Gesamtzahl moeglicher Faecher - sonst liest sich "Scan ueber
-        -- 6 Faecher" so, als gaebe es sechs, obwohl nur eines gekauft ist.
-        Print(string.format(L["CORE_SCAN_START"], #scanQueue - 1))
-    end
-    AdvanceQueue()
-    return true
+    local steps = FullSteps(DB.GetSetting("autoStockScan") and GetGuildBankItemInfo ~= nil)
+    return StartRun(steps, { purpose = purpose or "manual" })
 end
 
--- ============================================================
--- Bestands-Scan (seit v0.8): liest den tatsaechlichen INHALT der
--- Faecher, nicht das Log.
---
--- Warum ueberhaupt zusaetzlich zum Log? Das Log zeigt nur die letzten
--- 25 Vorgaenge pro Fach und sagt nichts darueber, was gerade da ist.
--- Der Bestand ist dagegen jederzeit vollstaendig ablesbar und die
--- Grundlage fuer Mindestbestaende/Fehllisten.
---
--- Ablauf wie beim Log-Scan: QueryGuildBankTab(tab) -> warten auf
--- GUILDBANKBAGSLOTS_CHANGED -> Faecher auslesen -> naechstes Fach.
--- Fuer Faecher, die der Server nicht ausliefert, greift derselbe
--- Fallback-Timeout wie oben, damit der Scan nicht haengen bleibt.
--- ============================================================
-local MAX_SLOTS = MAX_GUILDBANK_SLOTS_PER_TAB or 98
-
-local invQueue = {}
-local invScanning = false
-local invTarget = nil
-local invTimeSince = 0
-local invHandled = false
-local invAccum = nil
-local invTabNames = nil
-local invUnresolved = 0
-local invTimedOut = nil -- [tabIndex] = true, wenn der Server das Fach nicht geliefert hat
--- Seit 1.5.0: Plaetze je Fach fuer die Faecher-Ansicht der Webseite
-local invSlots = nil      -- [tabIndex] = { [platz] = { itemID, menge } }
-local invIncomplete = nil -- [tabIndex] = true, wenn ein belegter Platz keine ItemID lieferte
-local invRead = nil       -- [tabIndex] = true, wenn das Fach gelesen wurde (nicht Timeout)
-local invNumTabs = 0
-local invAllNames = nil   -- Namen ALLER gekauften Faecher, auch nicht einsehbarer
-
-local InvAdvance -- Vorwaertsdeklaration
-
-local function ReadTabContents(tabIndex)
-    if not GetGuildBankItemInfo then return end
-
-    local slots = {}
-    invSlots[tabIndex] = slots
-    for slot = 1, MAX_SLOTS do
-        local ok, texture, count, _, _, quality = pcall(GetGuildBankItemInfo, tabIndex, slot)
-        if not ok then invIncomplete[tabIndex] = true break end
-        if texture and count and count > 0 then
-            local link
-            if GetGuildBankItemLink then
-                local ok2, l = pcall(GetGuildBankItemLink, tabIndex, slot)
-                if ok2 then link = l end
-            end
-
-            local itemID = ItemIdFromLink(link)
-            if itemID and itemID > 0 then
-                -- Platz merken (seit 1.5.0): Platznummer des Spiels, ItemID, Menge
-                slots[slot] = { itemID, count }
-            else
-                -- Ein belegter Platz ohne ItemID: die Platzdaten dieses Fachs
-                -- sind nicht vollstaendig, also gar keine (nichts raten).
-                invIncomplete[tabIndex] = true
-            end
-            if itemID then
-                local entry = invAccum[itemID]
-                if not entry then
-                    entry = { count = 0, tabs = {} }
-                    invAccum[itemID] = entry
-                end
-                entry.count = entry.count + count
-                entry.itemLink = entry.itemLink or link
-                entry.itemQuality = entry.itemQuality or quality
-                entry.tabs[tabIndex] = (entry.tabs[tabIndex] or 0) + count
-                if not entry.itemName then
-                    entry.itemName = (GetItemInfoCompat(itemID))
-                end
-            else
-                -- Item-Link (noch) nicht aufloesbar - ehrlich mitzaehlen
-                -- statt stillschweigend zu verschlucken.
-                invUnresolved = invUnresolved + 1
-            end
-        end
-    end
-end
-
-local function FinishInventoryScan()
-    invScanning = false
-    invTarget = nil
-
-    -- Faecher, die der Server nicht rechtzeitig geliefert hat, NICHT als
-    -- leer werten: dafuer die Mengen aus dem letzten Stand uebernehmen.
-    -- Sonst stuende nach einem Aussetzer ploetzlich alles auf der Fehlliste.
-    local previous = DB.GetInventory()
-    if previous and previous.items and next(invTimedOut or {}) then
-        for itemID, old in pairs(previous.items) do
-            for tabIndex in pairs(invTimedOut) do
-                local n = old.tabs and old.tabs[tabIndex]
-                if n and n > 0 then
-                    local entry = invAccum[itemID]
-                    if not entry then
-                        entry = { count = 0, tabs = {}, itemLink = old.itemLink,
-                                  itemName = old.itemName, itemQuality = old.itemQuality }
-                        invAccum[itemID] = entry
-                    end
-                    entry.count = entry.count + n
-                    entry.tabs[tabIndex] = (entry.tabs[tabIndex] or 0) + n
-                end
-            end
-        end
-    end
-
-    local total = 0
-    for _ in pairs(invAccum or {}) do total = total + 1 end
-
-    -- Faecher und Plaetze (seit 1.5.0). Nur ein Fach, das bei DIESEM
-    -- Einlesen vollstaendig gelesen wurde, bekommt Plaetze; Timeout,
-    -- nicht einsehbar oder ein Platz ohne ItemID heisst: keine Plaetze.
-    local layout = { tabCount = invNumTabs, names = invAllNames or {}, read = {}, slots = {} }
-    for tabIndex in pairs(invRead or {}) do
-        if not (invTimedOut and invTimedOut[tabIndex]) and not (invIncomplete and invIncomplete[tabIndex])
-            and invSlots and invSlots[tabIndex] then
-            layout.read[tabIndex] = true
-            layout.slots[tabIndex] = invSlots[tabIndex]
-            if refresh and refresh.started then refresh.fresh["inv:" .. tabIndex] = true end
-        end
-    end
-    DB.SetInventorySnapshot(invAccum or {}, invTabNames or {}, layout)
-
-    if ChatMessages() then
-        Print(string.format(L["CORE_STOCK_SCAN_DONE"], total))
-        if invUnresolved > 0 then
-            Print(string.format(L["CORE_STOCK_UNRESOLVED"], invUnresolved))
-        end
-    end
-
-    -- Wenn Mindestbestaende hinterlegt sind: kurz melden, was fehlt
-    -- (nicht bei jedem stillen Nachlesen nach einer Einzahlung).
-    local missing = DB.GetStockList(true)
-    if #missing > 0 and not quietRun then
-        Print(string.format(L["CORE_STOCK_MISSING_HINT"], #missing))
-    end
-
-    if _G.GrindkeepUI and _G.GrindkeepUI.Refresh then
-        _G.GrindkeepUI.Refresh()
-    end
-    if _G.GrindkeepStockUI and _G.GrindkeepStockUI.Refresh then
-        _G.GrindkeepStockUI.Refresh()
-    end
-    if OnOwnScanDone then OnOwnScanDone() end
-end
-
-local function InvProcessCurrent(timedOut)
-    if not invTarget or invHandled then return end
-    invHandled = true
-    if timedOut then
-        invTimedOut[invTarget] = true
-    else
-        ReadTabContents(invTarget)
-        invRead[invTarget] = true
-    end
-    InvAdvance()
-end
-
-InvAdvance = function()
-    local tabIndex = table.remove(invQueue, 1)
-    if not tabIndex then
-        FinishInventoryScan()
-        return
-    end
-
-    invTarget = tabIndex
-    invTimeSince = 0
-    invHandled = false
-
-    local name = GetGuildBankTabInfo and select(1, GetGuildBankTabInfo(tabIndex))
-    if name and name ~= "" then invTabNames[tabIndex] = name end
-
-    if QueryGuildBankTab then
-        QueryGuildBankTab(tabIndex)
-    else
-        -- Ohne Query-Funktion bleibt nur, direkt zu lesen, was der
-        -- Client schon zwischengespeichert hat.
-        InvProcessCurrent()
-    end
-end
-
+-- Nur der Inhalt aller einsehbaren Faecher (Bestand)
 local function StartInventoryScan()
-    if not IsInGuild() then
-        Print(L["CORE_NOT_IN_GUILD"])
-        return
-    end
-    if not IsBankOpen() then
-        Print(L["CORE_BANK_NOT_OPEN"])
-        return
-    end
-    if invScanning then
-        Print(L["CORE_SCAN_RUNNING"])
-        return
-    end
-    if not GetGuildBankItemInfo then
-        Print(L["CORE_API_MISSING"])
-        return
-    end
-
-    local numTabs = (GetNumGuildBankTabs and GetNumGuildBankTabs()) or 0
-    invQueue = {}
-    invAllNames = {}
-    for t = 1, numTabs do
-        local skip = false
-        if GetGuildBankTabInfo then
-            local ok, name, _, isViewable = pcall(GetGuildBankTabInfo, t)
-            if ok and isViewable == false then skip = true end
-            if ok and type(name) == "string" then invAllNames[t] = name end
-        end
-        if not skip then table.insert(invQueue, t) end
-    end
-
-    invAccum = {}
-    invTabNames = {}
-    invUnresolved = 0
-    invTimedOut = {}
-    invSlots, invIncomplete, invRead = {}, {}, {}
-    invNumTabs = numTabs
-    invScanning = true
-
-    if ChatMessages() then
-        Print(string.format(L["CORE_STOCK_SCAN_START"], #invQueue))
-    end
-    InvAdvance()
-    return true
+    if not CanStart(true) then return end
+    local steps = {}
+    for _, t in ipairs((ViewableTabs())) do table.insert(steps, { kind = "tab", tab = t }) end
+    return StartRun(steps, { purpose = "stock" })
 end
 
--- Bank geschlossen, waehrend noch gescannt wird: sauber abbrechen, ohne
--- etwas zu speichern. Bereits verarbeitete Faecher bleiben erhalten, der
--- Bestand behaelt seinen letzten vollstaendigen Stand.
-local function AbortScans()
-    if scanning then
-        scanning = false
-        currentTarget = nil
-        scanQueue = {}
-    end
-    if invScanning then
-        invScanning = false
-        invTarget = nil
-        invQueue = {}
-        invAccum = nil
-    end
-    quietRun = false
-    forceInvScan = false
-end
-
--- ============================================================
--- Frisch einlesen (seit 1.5.0)
---
--- Live-Fund 15.11.2026: Nach dem Oeffnen der Gildenbank 1 Gold und 20
--- Seidenstoff eingezahlt, sofort den Webseiten-Code erzeugt - beides
--- fehlte. Ursache: Log, Inhalt und Kontostand wurden nur EINMAL beim
--- Oeffnen gelesen (TriggerAutoScan, danach autoScanArmed = false bis zum
--- Schliessen), der Export baute aus diesem gespeicherten Stand.
---
--- 1) Webseiten-Export bei offener Bank: erst alles neu anfordern (Log
---    und Inhalt jedes einsehbaren Fachs, Geld-Log, Kontostand), auf die
---    Antworten warten - hoechstens REFRESH_TIMEOUT Sekunden - und dann
---    exportieren. Es laeuft hoechstens EIN solcher Lauf; wer waehrenddessen
---    noch einmal drueckt, wird nur mit benachrichtigt.
--- 2) Bei offener Bank nach jeder Gold- oder Item-Ein-/Auszahlung
---    (GUILDBANK_UPDATE_MONEY, GUILDBANKBAGSLOTS_CHANGED) einmal still
---    nachlesen, DEBOUNCE_SECONDS nach dem letzten Ereignis. Ereignisse
---    waehrend eines eigenen Einlesens und bis ECHO_SECONDS danach sind
---    die Antworten auf die eigenen Abfragen und loesen nichts aus - sonst
---    wuerde sich das Nachlesen selbst immer wieder anstossen.
--- ============================================================
-local autoScanPending = false -- Auto-Scan beim Oeffnen ist eingeplant, laeuft aber noch nicht
-local lastOwnScanEnd = nil    -- GetTime() am Ende des letzten Einlesens
-local debounceGen = 0         -- jede neue Einplanung macht die vorige wirkungslos
-
-local function Clock()
-    return (GetTime and GetTime()) or DB.Now()
-end
-
-local function Busy()
-    return scanning or invScanning or autoScanPending
-end
-
--- Volles Einlesen: Logs aller einsehbaren Faecher und Geld-Log, danach
--- der Inhalt aller einsehbaren Faecher. Rueckgabe: true = gestartet.
-local function StartFullScan(quiet)
-    quietRun = quiet and true or false
-    forceInvScan = true
-    if StartScan() then return true end
-    forceInvScan = false
-    if StartInventoryScan() then return true end
-    quietRun = false
-    return false
-end
-
--- Was ist bei diesem Lauf NICHT frisch gelesen worden? Liste von Texten.
-local function MissingParts(r)
+-- ------------------------------------------------------------
+-- Webseiten-Export: frisch einlesen (seit 1.5.0)
+-- ------------------------------------------------------------
+-- Was ist bei diesem Export NICHT frisch gelesen worden? Liste von Texten.
+local function MissingParts(tabs, fresh)
     local parts = {}
-    for _, t in ipairs(r.tabs) do
-        local logOk, invOk = r.fresh["log:" .. t], r.fresh["inv:" .. t]
+    for _, t in ipairs(tabs) do
+        local logOk, invOk = fresh["log:" .. t], fresh["inv:" .. t]
         if not logOk and not invOk then
             table.insert(parts, string.format(L["REFRESH_PART_TAB"], t))
         elseif not logOk then
@@ -1152,23 +1402,32 @@ local function MissingParts(r)
             table.insert(parts, string.format(L["REFRESH_PART_TABITEMS"], t))
         end
     end
-    if not r.fresh.moneylog then table.insert(parts, L["REFRESH_PART_MONEYLOG"]) end
-    if not r.fresh.money then table.insert(parts, L["REFRESH_PART_MONEY"]) end
+    if not fresh.moneylog then table.insert(parts, L["REFRESH_PART_MONEYLOG"]) end
+    if not fresh.money then table.insert(parts, L["REFRESH_PART_MONEY"]) end
     return parts
 end
 
-local function CompleteRefresh(reason)
-    local r = refresh
-    if not r then return end
+CompleteRefresh = function(reason)
+    local rf = refresh
+    if not rf then return end
     refresh = nil
+    -- Frisch ist nur, was NACH dem Start dieses Exports beantwortet wurde
+    -- und sich danach nicht mehr geaendert hat.
+    local fresh = {}
+    local function check(key)
+        local at = visit.answeredAt[key]
+        fresh[key] = at ~= nil and at >= rf.startedAt and not rf.stale[key]
+    end
+    for _, t in ipairs(rf.tabs) do check("inv:" .. t); check("log:" .. t) end
+    check("moneylog")
     -- Kontostand: bei offener Bank haelt der Client ihn aktuell
-    -- (GUILDBANK_UPDATE_MONEY); deshalb zum Schluss noch einmal lesen.
-    if IsBankOpen() and ReadBankMoney() then r.fresh.money = true end
-    local result = { reason = reason, missing = MissingParts(r) }
+    if IsBankOpen() and ReadBankMoney() then fresh.money = true end
+    local result = { reason = reason, missing = MissingParts(rf.tabs, fresh) }
     result.complete = #result.missing == 0
-    local waiters = r.waiters
+    if result.complete and reason == "done" then lastFresh = { at = Clock(), result = result } end
+    local waiters = rf.waiters
     local function notify()
-        for _, key in ipairs(r.order) do
+        for _, key in ipairs(rf.order) do
             local fn = waiters[key]
             if fn then
                 local ok, err = pcall(fn, result)
@@ -1178,42 +1437,46 @@ local function CompleteRefresh(reason)
     end
     -- Nie innerhalb des Aufrufs von RefreshForExport selbst melden: der
     -- Aufrufer (Export-Fenster) soll erst seine Wartemeldung setzen koennen.
-    if r.starting and C_Timer and C_Timer.After then C_Timer.After(0, notify) else notify() end
+    if rf.starting and C_Timer and C_Timer.After then C_Timer.After(0, notify) else notify() end
 end
 
-local function BeginRefreshScan(r)
-    r.queued = false
-    r.started = true
-    r.tabs = {}
-    local numTabs = (GetNumGuildBankTabs and GetNumGuildBankTabs()) or 0
-    for t = 1, numTabs do
-        local viewable = true
-        if GetGuildBankTabInfo then
-            local ok, _, _, isViewable = pcall(GetGuildBankTabInfo, t)
-            if ok and isViewable == false then viewable = false end
-        end
-        if viewable then table.insert(r.tabs, t) end
-    end
-    if not StartFullScan(true) then CompleteRefresh("failed") end
-end
-
-OnOwnScanDone = function()
-    lastOwnScanEnd = Clock()
-    quietRun = false
-    local r = refresh
-    if not r then return end
-    if r.queued then
-        -- Ein fremdes Einlesen (z. B. beim Oeffnen) ist fertig: jetzt das eigene
-        BeginRefreshScan(r)
-    elseif r.started then
+OnRunDone = function(r)
+    local rf = refresh
+    if not rf then return end
+    if r.forRefresh then
         CompleteRefresh("done")
+        return
     end
+    if not rf.waiting then return end
+    -- Ein anderes Einlesen (z. B. beim Oeffnen) ist fertig: jetzt nur noch
+    -- anfragen, was nicht nach dem Start des Exports beantwortet wurde,
+    -- dazu Logs, deren Fach sich seitdem geaendert hat.
+    rf.waiting = false
+    local steps, have = {}, {}
+    for _, s in ipairs((FullSteps(true))) do
+        local at = visit.answeredAt[StepKey(s)]
+        if not (at and at >= rf.startedAt) then
+            table.insert(steps, s)
+            have[StepKey(s)] = true
+        end
+    end
+    for _, s in ipairs(ChangedSinceLog()) do
+        if not have[StepKey(s)] then table.insert(steps, s) end
+    end
+    if #steps == 0 then
+        CompleteRefresh("done")
+        return
+    end
+    rf.deadline = math.max(rf.deadline, Clock() + RefreshLimit(#steps))
+    StartRun(steps, { purpose = "export", quiet = true, forRefresh = true })
 end
 
 -- onDone(result) wird gerufen, wenn frisch gelesen ist oder das Zeitlimit
 -- ablaeuft. key: wer wartet ("chat", "window"); derselbe key ersetzt seinen
 -- vorigen Rueckruf. Rueckgabe: "started", "running" (laeuft schon, kein
--- zweiter Lauf) oder "closed" (Bank zu, nichts angefordert).
+-- zweiter Lauf), "recent" (zweite Rueckgabe: das Ergebnis eines frischen
+-- Einlesens vor hoechstens FRESH_REUSE_SECONDS, seitdem nichts geaendert;
+-- onDone wird dann nicht gerufen) oder "closed" (Bank zu, nichts angefordert).
 local function RefreshForExport(key, onDone)
     if not IsBankOpen() then return "closed" end
     key = key or "default"
@@ -1222,44 +1485,32 @@ local function RefreshForExport(key, onDone)
         refresh.waiters[key] = onDone
         return "running"
     end
-    local r = { waiters = { [key] = onDone }, order = { key }, fresh = {}, tabs = {}, starting = true }
-    refresh = r
-    debounceGen = debounceGen + 1 -- ein eingeplantes Nachlesen ist damit erledigt
-    autoScanPending = false       -- ebenso der verzoegerte Scan beim Oeffnen
-    Print(L["REFRESH_START"])
-    if C_Timer and C_Timer.After then
-        C_Timer.After(REFRESH_TIMEOUT, function()
-            if refresh == r then CompleteRefresh("timeout") end
-        end)
+    if lastFresh and not run and not probe and Clock() - lastFresh.at < FRESH_REUSE_SECONDS
+        and #ChangedSinceLog() == 0 then
+        local res = { reason = "recent", missing = {}, complete = true,
+                      age = math.floor(Clock() - lastFresh.at + 0.5) }
+        return "recent", res
     end
-    if scanning or invScanning then
+    local steps, tabs = FullSteps(true)
+    local rf = { waiters = { [key] = onDone }, order = { key }, startedAt = Clock(), tabs = tabs, stale = {},
+                 starting = true }
+    rf.limit = RefreshLimit(#steps)
+    rf.deadline = rf.startedAt + rf.limit
+    refresh = rf
+    debounceGen = debounceGen + 1 -- eine eingeplante Pruefung erledigt das Einlesen mit
+    autoScanPending = false       -- ebenso das verzoegerte Einlesen beim Oeffnen
+    Print(string.format(L["REFRESH_START"], #tabs, math.ceil(rf.limit)))
+    if run or probe then
         -- Laeuft schon ein Einlesen (z. B. direkt nach dem Oeffnen), erst
-        -- dessen Ende abwarten und dann selbst alles neu anfordern.
-        r.queued = true
+        -- dessen Ende abwarten und dann nur das Fehlende anfordern.
+        rf.waiting = true
+        if run then rf.deadline = rf.deadline + (#run.steps - run.pos + 2) * STEP_BUDGET end
+        if probe then rf.deadline = rf.deadline + (#probe.queries + 1) * PROBE_WINDOW end
     else
-        BeginRefreshScan(r)
+        Guarded(StartRun, steps, { purpose = "export", quiet = true, forRefresh = true })
     end
-    r.starting = false
+    rf.starting = false
     return "started"
-end
-
-local function StartReread()
-    if not IsBankOpen() or Busy() or refresh then return end
-    StartFullScan(true)
-end
-
--- Gold- oder Item-Ein-/Auszahlung bei offener Bank: entprellt nachlesen.
-local function OnBankChanged()
-    if not IsBankOpen() then return end
-    if Busy() or refresh then return end -- Antwort auf eine eigene Abfrage
-    if lastOwnScanEnd and Clock() - lastOwnScanEnd < ECHO_SECONDS then return end -- Echo
-    debounceGen = debounceGen + 1
-    local gen = debounceGen
-    if not (C_Timer and C_Timer.After) then return end
-    C_Timer.After(DEBOUNCE_SECONDS, function()
-        if gen ~= debounceGen then return end -- es kam noch ein Ereignis oder die Bank ging zu
-        StartReread()
-    end)
 end
 
 -- Wie alt ist der gespeicherte Stand (Log und Inhalt)? Sekunden oder nil.
@@ -1276,21 +1527,25 @@ local function StoredAge()
     return math.max(0, DB.Now() - at)
 end
 
-local function OnBagSlotsChanged()
-    if not invScanning or not invTarget then return end
-    InvProcessCurrent()
-end
-
 _G.GrindkeepScanner = {
-    StartScan = StartScan,
+    StartScan = function() return StartScan("manual") end,
     StartInventoryScan = StartInventoryScan,
     -- seit 1.5.0 (Webseiten-Export)
     IsBankOpen = IsBankOpen,
     RefreshForExport = RefreshForExport,
     IsRefreshing = function() return refresh ~= nil end,
+    IsBusy = function() return run ~= nil or probe ~= nil end,
     StoredAge = StoredAge,
-    REFRESH_TIMEOUT = REFRESH_TIMEOUT,
+    RefreshLimit = RefreshLimit,
+    SetProgressListener = function(key, fn) progressListeners[key] = fn end,
+    TIMEOUT_SECONDS = TIMEOUT_SECONDS,
+    SETTLE_SECONDS = SETTLE_SECONDS,
+    STEP_BUDGET = STEP_BUDGET,
+    REFRESH_BASE = REFRESH_BASE,
     DEBOUNCE_SECONDS = DEBOUNCE_SECONDS,
+    FRESH_REUSE_SECONDS = FRESH_REUSE_SECONDS,
+    LATE_FORGET_SECONDS = LATE_FORGET_SECONDS,
+    PROBE_WINDOW = PROBE_WINDOW,
 }
 
 -- ============================================================
@@ -1311,9 +1566,9 @@ frame:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 -- eine Sperre (autoScanArmed) verhindert doppelte Scans, falls ein
 -- Client BEIDE Ereignisse schickt. RegisterEvent laeuft ueber pcall,
 -- da ein Client, der ein Ereignis nicht kennt, sonst einen Fehler wirft.
-pcall(frame.RegisterEvent, frame, "GUILDBANKBAGSLOTS_CHANGED") -- Bestands-Scan
+pcall(frame.RegisterEvent, frame, "GUILDBANKBAGSLOTS_CHANGED") -- Bestand, Ein-/Auszahlung
 pcall(frame.RegisterEvent, frame, "GUILDBANKFRAME_CLOSED")
-pcall(frame.RegisterEvent, frame, "GUILDBANK_UPDATE_MONEY") -- Kontostand, Nachlesen (seit 1.5.0)
+moneyEventRegistered = pcall(frame.RegisterEvent, frame, "GUILDBANK_UPDATE_MONEY") -- Kontostand (seit 1.5.0)
 pcall(frame.RegisterEvent, frame, "PLAYER_INTERACTION_MANAGER_FRAME_SHOW")
 pcall(frame.RegisterEvent, frame, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
 
@@ -1321,6 +1576,7 @@ local GUILD_BANKER_INTERACTION = Enum and Enum.PlayerInteractionType and Enum.Pl
 local autoScanArmed = true -- true = fuer die naechste geoeffnete Bank noch nicht gescannt
 
 local function OnBankOpened()
+    if not bankOpen then ResetVisit() end
     bankOpen = true
 end
 
@@ -1328,18 +1584,24 @@ local function OnBankClosed()
     bankOpen = false
     autoScanArmed = true
     autoScanPending = false
-    debounceGen = debounceGen + 1 -- eingeplantes Nachlesen verwerfen (seit 1.5.0)
-    AbortScans()
+    debounceGen = debounceGen + 1 -- eingeplante Pruefung verwerfen
+    -- Laufendes Einlesen abbrechen, ohne etwas zu speichern: bereits
+    -- gelesene Faecher bleiben erhalten, der Bestand behaelt seinen Stand.
+    run = nil
+    if probe and ProbeAbort then ProbeAbort() end
     -- Ein wartender Webseiten-Export bekommt, was bis jetzt da ist
     if refresh then CompleteRefresh("closed") end
+    lastFresh = nil
+    pendingTrigger = false
+    ResetVisit()
 end
 
 -- Rechtzeitig vor dem Ablauf pruefen: der Scan startet mit etwas
 -- Verzoegerung, in der die Bank schon wieder zu sein kann.
 local function StartScanIfOpen()
-    if not autoScanPending then return end -- Bank war inzwischen zu
+    if not autoScanPending then return end -- Bank war inzwischen zu oder ein Export liest schon
     autoScanPending = false
-    if IsBankOpen() then StartScan() end
+    if IsBankOpen() and not run and not refresh and not probe then Guarded(StartScan, "open") end
 end
 
 local function TriggerAutoScan()
@@ -1404,18 +1666,12 @@ frame:SetScript("OnEvent", function(self, event, ...)
             OnBankClosed()
         end
     elseif event == "GUILDBANKBAGSLOTS_CHANGED" then
-        -- Waehrend des Bestands-Scans die Antwort auf die eigene Abfrage,
-        -- sonst (seit 1.5.0) eine Item-Ein-/Auszahlung: entprellt nachlesen.
-        if invScanning then OnBagSlotsChanged() else OnBankChanged() end
+        Guarded(OnBankEvent, "BAG")
     elseif event == "GUILDBANK_UPDATE_MONEY" then
-        -- Kontostand geaendert (seit 1.5.0): sofort merken, dann nachlesen
-        if IsBankOpen() then
-            ReadBankMoney()
-            if refresh and refresh.started then refresh.fresh.money = true end
-            OnBankChanged()
-        end
+        moneyEvents = moneyEvents + 1
+        Guarded(OnBankEvent, "MONEY")
     elseif event == "GUILDBANKLOG_UPDATE" then
-        OnLogUpdate()
+        Guarded(OnBankEvent, "LOG")
     elseif event == "GET_ITEM_INFO_RECEIVED" then
         local itemID, success = ...
         if success and itemID then
@@ -1427,36 +1683,8 @@ frame:SetScript("OnEvent", function(self, event, ...)
     end
 end)
 
--- Fallback-Timeout: NUR falls GUILDBANKLOG_UPDATE fuer das aktuelle
--- Ziel nach TIMEOUT_SECONDS gar nicht eintrifft (Server verschluckt/
--- verliert das Event). Bei normaler, auch langsamer Serverantwort
--- innerhalb dieses Fensters greift stattdessen ganz normal OnLogUpdate.
 frame:SetScript("OnUpdate", function(self, elapsed)
-    -- Bestands-Scan: gleicher Fallback wie beim Log. Liefert der Server
-    -- den Inhalt eines Fachs nicht, wird trotzdem gelesen, was der
-    -- Client zwischengespeichert hat, statt haengen zu bleiben.
-    if invScanning and invTarget and not invHandled then
-        invTimeSince = invTimeSince + elapsed
-        if invTimeSince >= TIMEOUT_SECONDS then
-            InvProcessCurrent(true)
-        end
-    end
-
-    if scanning and currentTarget and not targetHandled then
-        timeSinceTarget = timeSinceTarget + elapsed
-        if timeSinceTarget >= TIMEOUT_SECONDS then
-            local targetLabel = currentTarget.kind == "item"
-                and string.format(L["CORE_TIMEOUT_TAB"], currentTarget.tab)
-                or L["CORE_TIMEOUT_MONEYLOG"]
-            if DB.GetSetting("scanChatMessages") then
-                Print(string.format(L["CORE_TIMEOUT"], targetLabel))
-            end
-            -- Trotzdem lesen, was der Client hat: durch den Abgleich mit den
-            -- gespeicherten Daten kann ein veralteter Stand nichts doppelt
-            -- eintragen, schlimmstenfalls kommt etwas erst beim naechsten Mal.
-            ProcessCurrentTarget(false)
-        end
-    end
+    Guarded(Tick, elapsed)
 end)
 
 -- ============================================================
@@ -1701,6 +1929,145 @@ local function PrintCheck()
     Print(L["CORE_CHECK_FOOTER"])
 end
 
+-- ============================================================
+-- Diagnose "/gkeep bankprobe" (seit 1.5.0)
+--
+-- Was der Client auf die Gildenbank-Abfragen antwortet, laesst sich nur im
+-- Spiel sehen: wie viele Ereignisse je Abfrage kommen und wie schnell, ob
+-- es GUILDBANK_UPDATE_MONEY gibt, wie die Plaetze nummeriert sind und ob
+-- der Client den Inhalt eines Fachs behaelt, nachdem ein anderes abgefragt
+-- wurde. Der Befehl fragt bei offener Bank einmal alles an (je Abfrage
+-- PROBE_WINDOW Sekunden Ereignisse zaehlen) und gibt das kurz im Chat aus.
+-- ============================================================
+local function Tenths(sec)
+    return (string.format("%.1f", sec):gsub("%.", L["CORE_PROBE_DECIMAL"]))
+end
+
+local function ProbeEvents(list)
+    if #list == 0 then return "0x" end
+    local parts = {}
+    for i = 1, math.min(3, #list) do parts[i] = Tenths(list[i]) end
+    return string.format(L["CORE_PROBE_EVENTS"], #list, table.concat(parts, "/") .. (#list > 3 and "/..." or ""))
+end
+
+local ProbeFinish
+
+local function ProbeNext()
+    local p = probe
+    p.pos = p.pos + 1
+    local q = p.queries[p.pos]
+    p.current = q
+    if not q then
+        ProbeFinish()
+        return
+    end
+    q.bag, q.log = {}, {}
+    q.sentAt = Clock()
+    q.untilAt = q.sentAt + PROBE_WINDOW
+    if not FireStepQuery(q) then q.untilAt = q.sentAt end
+end
+
+ProbeOnEvent = function(kind)
+    local q = probe and probe.current
+    if not q then return end
+    local dt = Clock() - q.sentAt
+    if kind == "BAG" then table.insert(q.bag, dt)
+    elseif kind == "LOG" then table.insert(q.log, dt) end
+end
+
+ProbeTick = function(now)
+    local q = probe and probe.current
+    if q and now >= q.untilAt then
+        -- Fach 1 direkt nach seiner eigenen Abfrage merken (Vergleich am Ende)
+        if q.kind == "tab" and q.tab == 1 then probe.tab1After = ReadTabMemory(1) end
+        ProbeNext()
+    end
+end
+
+ProbeAbort = function()
+    probe = nil
+    Print(L["CORE_PROBE_CLOSED"])
+end
+
+ProbeFinish = function()
+    local p = probe
+    probe = nil
+    local yes, no = L["CORE_NAMES_YES"], L["CORE_NAMES_NO"]
+    local view = {}
+    for t = 1, p.numTabs do
+        view[#view + 1] = string.format(L["CORE_PROBE_VIEW"], t, p.viewable[t] and yes or no)
+    end
+    Print(string.format(L["CORE_PROBE_HEADER"], p.numTabs, tostring(MAX_GUILDBANK_TABS or "?"),
+        #view > 0 and table.concat(view, ", ") or "-"))
+    local byTab, money = {}, nil
+    for _, q in ipairs(p.queries) do
+        if q.kind == "money" then
+            money = q
+        else
+            byTab[q.tab] = byTab[q.tab] or {}
+            byTab[q.tab][q.kind] = q
+        end
+    end
+    for t = 1, p.numTabs do
+        local e = byTab[t]
+        if e then
+            local inv, log = e.tab, e.log
+            Print(string.format(L["CORE_PROBE_TAB"], t,
+                inv and ProbeEvents(inv.bag) or "-", inv and ProbeEvents(inv.log) or "-",
+                log and ProbeEvents(log.log) or "-", log and ProbeEvents(log.bag) or "-"))
+        end
+    end
+    local m = CurrentMoney()
+    Print(string.format(L["CORE_PROBE_MONEY"],
+        money and ProbeEvents(money.log) or "-", money and ProbeEvents(money.bag) or "-",
+        m and FormatGold(m) or "?", moneyEventRegistered and yes or no, moneyEvents))
+    -- Lage der Plaetze: die ersten fuenf belegten Plaetze von Fach 1
+    local mem = ReadTabMemory(1)
+    local list = {}
+    for slot = 1, MAX_SLOTS do
+        local s = mem.slots[slot]
+        if s and #list < 5 then
+            local name = GetItemInfoCompat(s[1]) or ("Item " .. s[1])
+            list[#list + 1] = string.format(L["CORE_PROBE_SLOT"], slot, name, s[2])
+        end
+    end
+    Print(string.format(L["CORE_PROBE_SLOTS"], mem.used, #list > 0 and table.concat(list, ", ") or "-"))
+    -- Behaelt der Client Fach 1, nachdem die anderen Faecher abgefragt wurden?
+    if p.numTabs > 1 and p.tab1After then
+        local kept = p.tab1After.used == 0 and L["CORE_PROBE_KEEP_EMPTY"]
+            or (mem.sig == p.tab1After.sig and yes or no)
+        Print(string.format(L["CORE_PROBE_KEEP"], kept))
+    end
+    -- Ein- oder Auszahlungen waehrend der Probe einmal nachpruefen
+    ScheduleCheck()
+    -- Ein waehrenddessen gestarteter Webseiten-Export liest jetzt ein
+    if refresh and refresh.waiting then OnRunDone({}) end
+end
+
+local function StartProbe()
+    if not IsBankOpen() then
+        Print(L["CORE_BANK_NOT_OPEN"])
+        return
+    end
+    if run or refresh or probe then
+        Print(L["CORE_SCAN_RUNNING"])
+        return
+    end
+    local tabs, numTabs = ViewableTabs()
+    local p = { queries = {}, pos = 0, numTabs = numTabs, viewable = {} }
+    for _, t in ipairs(tabs) do
+        p.viewable[t] = true
+        table.insert(p.queries, { kind = "tab", tab = t })
+        table.insert(p.queries, { kind = "log", tab = t })
+    end
+    table.insert(p.queries, { kind = "money" })
+    probe = p
+    debounceGen = debounceGen + 1
+    autoScanPending = false
+    Print(string.format(L["CORE_PROBE_START"], #p.queries, math.ceil(#p.queries * PROBE_WINDOW)))
+    ProbeNext()
+end
+
 local function PrintHelp()
     Print(L["CORE_HELP_HEADER"])
     Print(L["CORE_HELP_TOGGLE"])
@@ -1712,6 +2079,7 @@ local function PrintHelp()
     Print(L["CORE_HELP_ALT"])
     Print(L["CORE_HELP_UNALT"])
     Print(L["CORE_HELP_NAMES"])
+    Print(L["CORE_HELP_BANKPROBE"])
     Print(L["CORE_HELP_WEB"])
     Print(L["CORE_HELP_SEARCH"])
     Print(L["CORE_HELP_LOOT_CHECK"])
@@ -1846,6 +2214,9 @@ SlashCmdList["GRINDKEEP"] = function(msg)
         else
             Print(string.format(L["CORE_ALT_NOT_FOUND"], restText))
         end
+    elseif cmd == "bankprobe" or cmd == "probe" then
+        -- Diagnose (seit 1.5.0): was antwortet der Client auf die Abfragen?
+        StartProbe()
     elseif cmd == "banktab" then
         if _G.GrindkeepUI and _G.GrindkeepUI.BankTabDiagnose then
             _G.GrindkeepUI.BankTabDiagnose()

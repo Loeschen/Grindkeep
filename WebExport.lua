@@ -31,8 +31,10 @@
     Reihenfolge: H, T..., S..., C..., I..., F..., P..., E (E immer zuletzt).
     Zeiten: Unix-Sekunden (Serverzeit). Fehlende Zahlen: 0. Spielernamen roh,
     so wie das Bank-Log sie liefert (in WoW Forever mit Nachnamen).
-    Tabulatoren und Zeilenumbrueche in Texten werden durch Leerzeichen ersetzt,
-    WoW-Steuerzeichen (Farben, Links) entfernt.
+    Tabulatoren, Zeilenumbrueche und alle anderen Steuerzeichen (unter 0x20
+    und 0x7F) in Texten werden durch Leerzeichen ersetzt, WoW-Steuerzeichen
+    (Farben, Links) entfernt. Jeder Gegenstand aus einer P-Zeile steht auch
+    in einer S-Zeile.
 ]]
 
 local DB = _G.GrindkeepDatabase
@@ -48,7 +50,7 @@ local function Print(msg)
     print("|cff2ecc71[Grindkeep]|r " .. tostring(msg))
 end
 
--- Text ohne WoW-Steuerzeichen und ohne Tabulator/Zeilenumbruch
+-- Text ohne WoW-Steuerzeichen und ohne Steuerzeichen (Tabulator, Zeilenumbruch ...)
 local function Clean(text)
     if text == nil then return "" end
     text = tostring(text)
@@ -56,7 +58,9 @@ local function Clean(text)
     text = text:gsub("|H.-|h%[?(.-)%]?|h", "%1")
     text = text:gsub("|T.-|t", ""):gsub("|A.-|a", "")
     text = text:gsub("|", "/")
-    text = text:gsub("[\t\r\n]", " ")
+    -- Tabulator, Zeilenumbruch und alle anderen Steuerzeichen (unter 0x20
+    -- und 0x7F) werden zu Leerzeichen (Zusicherung in docs/GKW1.md)
+    text = text:gsub("%c", " ")
     return text
 end
 
@@ -182,6 +186,20 @@ function WebExport.BuildPayload(mode)
         end
     end
 
+    -- Faecher und Plaetze (seit 1.5.0), schon hier gelesen: jeder Gegenstand
+    -- auf einem Platz muss auch im Bestand (S) stehen, die Webseite nimmt
+    -- Name und Symbol von dort.
+    local layout = DB.GetBankLayout and DB.GetBankLayout()
+    local slotTotals, slotOrder = {}, {}
+    for _, tab in ipairs(layout or {}) do
+        if tab.visible then
+            for _, sl in ipairs(tab.slots) do
+                if not slotTotals[sl.itemID] then table.insert(slotOrder, sl.itemID) end
+                slotTotals[sl.itemID] = (slotTotals[sl.itemID] or 0) + sl.count
+            end
+        end
+    end
+
     -- Bestand (Gildenbank + Lager-Twinks), dazu Mindestbestaende
     local mins = DB.GetMinimums and DB.GetMinimums() or {}
     local listed, nS = {}, 0
@@ -192,6 +210,25 @@ function WebExport.BuildPayload(mode)
         listed[e.itemID] = true
         Remember(e.itemID, e.itemLink)
         nS = nS + 1
+    end
+    -- Gegenstaende, die nur auf einem Platz stehen (Bestand und Plaetze aus
+    -- verschiedenen Staenden): mit der Menge laut Plaetzen in den Bestand
+    local inv = DB.GetInventory and DB.GetInventory()
+    for _, itemID in ipairs(slotOrder) do
+        if not listed[itemID] then
+            local known = inv and inv.items and inv.items[itemID]
+            local min = mins[itemID] and mins[itemID].count or 0
+            local e = { itemID = itemID, itemName = known and known.itemName, itemLink = known and known.itemLink }
+            if not e.itemName and C_Item and C_Item.GetItemInfo then
+                local ok, n = pcall(C_Item.GetItemInfo, itemID)
+                if ok and type(n) == "string" then e.itemName = n end
+            end
+            table.insert(lines, Line({ "S", Num(itemID), ItemNameOf(e), Num(slotTotals[itemID]), Num(slotTotals[itemID]),
+                "0", Num(min) }))
+            listed[itemID] = true
+            Remember(itemID, e.itemLink)
+            nS = nS + 1
+        end
     end
     -- Mindestbestaende fuer Gegenstaende, von denen gar nichts da ist
     for itemID, mdata in pairs(mins) do
@@ -216,9 +253,7 @@ function WebExport.BuildPayload(mode)
     -- Vor den I-Zeilen gesammelt, damit auch Gegenstaende, die nur auf einem
     -- Platz vorkommen, eine I-Zeile bekommen; geschrieben nach den I-Zeilen.
     local layoutLines = {}
-    local layout = DB.GetBankLayout and DB.GetBankLayout()
     if layout then
-        local inv = DB.GetInventory and DB.GetInventory()
         local pLines = {}
         for _, tab in ipairs(layout) do
             local used = tab.visible and #tab.slots or 0
@@ -286,6 +321,9 @@ function WebExport.StatusNote(result)
         if not age then return L["WEB_STORED_NEVER"] end
         return string.format(L["WEB_STORED_AGE"], AgeText(age))
     end
+    if result.complete and result.reason == "recent" then
+        return string.format(L["WEB_FRESH_RECENT"], tonumber(result.age) or 0)
+    end
     if result.complete then return L["WEB_FRESH_OK"] end
     local parts = table.concat(result.missing or {}, ", ")
     if result.reason == "closed" then return string.format(L["WEB_FRESH_CLOSED"], parts) end
@@ -313,8 +351,11 @@ end
 function WebExport.Show(mode)
     local S = _G.GrindkeepScanner
     if S and S.RefreshForExport and S.IsBankOpen and S.IsBankOpen() then
-        local status = S.RefreshForExport("chat", function(result) ShowNow(mode, result) end)
-        if status == "running" then
+        local status, recent = S.RefreshForExport("chat", function(result) ShowNow(mode, result) end)
+        if status == "recent" then
+            ShowNow(mode, recent)
+            return
+        elseif status == "running" then
             Print(L["REFRESH_RUNNING"])
             return
         elseif status == "started" then

@@ -534,15 +534,23 @@ local function BuildWeb()
     local result = state.webResult
     state.webResult = nil
     if not result and S and S.RefreshForExport and S.IsBankOpen and S.IsBankOpen() then
-        -- Laeuft schon ein Einlesen, wird dieses Fenster nur mit benachrichtigt
-        S.RefreshForExport("window", function(res)
+        -- Laeuft schon ein Einlesen, wird dieses Fenster nur mit benachrichtigt.
+        -- Ein frisches Einlesen von vor wenigen Sekunden (seitdem keine
+        -- Aenderung) gilt weiter: ein Wechsel des Zeitraums liest nicht neu ein.
+        local status, recent = S.RefreshForExport("window", function(res)
+            state.waiting = false
             if Frame:IsShown() and state.format == "web" then
                 state.webResult = res
                 Rebuild()
             end
         end)
-        explain:SetText(L["REFRESH_START"])
-        return { "" }
+        if status == "recent" then
+            result = recent
+        elseif status == "started" or status == "running" then
+            state.waiting = true
+            explain:SetText(string.format(L["REFRESH_PROGRESS"], ""))
+            return { "" }
+        end
     end
     local ok, code, counts, label = pcall(WebExport.BuildCode, state.webRange == "all" and "alles" or nil)
     if not ok or not code then
@@ -572,6 +580,13 @@ Rebuild = function()
 end
 
 if Theme then Theme.OnChange(function() if Frame:IsShown() then PaintKinds(); PaintFormats(); PaintWebRange() end end) end
+
+-- Fortschritt des Frisch-Einlesens in der Wartemeldung ("Inhalt Fach 3 von 8")
+if _G.GrindkeepScanner and _G.GrindkeepScanner.SetProgressListener then
+    _G.GrindkeepScanner.SetProgressListener("window", function(text)
+        if state.waiting and Frame:IsShown() and state.format == "web" then explain:SetText(text) end
+    end)
+end
 
 _G.GrindkeepExportUI = {
     Frame = Frame,

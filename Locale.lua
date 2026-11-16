@@ -304,8 +304,8 @@ local STRINGS = {
     },
     HELP_H_COMMANDS = { enUS = "Commands", deDE = "Befehle" },
     HELP_T_COMMANDS = {
-        enUS = "/gkeep - open the window\n/gkeep stock - bank contents\n/gkeep missing - what is missing\n/gkeep min [item] <count> - set a minimum\n/gkeep list - all players\n/gkeep player <name> - details\n/gkeep style ... - font, size, opacity\n/gkeep check - self-check when something looks wrong\n/gkeep options - settings\n\nA full list is printed by /gkeep followed by an unknown word, e.g. /gkeep ?",
-        deDE = "/gkeep - Fenster öffnen\n/gkeep stock - Bankbestand\n/gkeep missing - was fehlt\n/gkeep min [Item] <Menge> - Mindestbestand setzen\n/gkeep list - alle Spieler\n/gkeep player <Name> - Details\n/gkeep style ... - Schriftart, Größe, Deckkraft\n/gkeep check - Selbstdiagnose, wenn etwas nicht stimmt\n/gkeep options - Einstellungen\n\nDie vollständige Liste erscheint mit /gkeep und einem unbekannten Wort, z.B. /gkeep ?",
+        enUS = "/gkeep - open the window\n/gkeep stock - bank contents\n/gkeep missing - what is missing\n/gkeep min [item] <count> - set a minimum\n/gkeep list - all players\n/gkeep player <name> - details\n/gkeep style ... - font, size, opacity\n/gkeep check - self-check when something looks wrong\n/gkeep bankprobe - with the guild bank open: what the game answers to the bank queries\n/gkeep options - settings\n\nA full list is printed by /gkeep followed by an unknown word, e.g. /gkeep ?",
+        deDE = "/gkeep - Fenster öffnen\n/gkeep stock - Bankbestand\n/gkeep missing - was fehlt\n/gkeep min [Item] <Menge> - Mindestbestand setzen\n/gkeep list - alle Spieler\n/gkeep player <Name> - Details\n/gkeep style ... - Schriftart, Größe, Deckkraft\n/gkeep check - Selbstdiagnose, wenn etwas nicht stimmt\n/gkeep bankprobe - bei offener Gildenbank: was das Spiel auf die Abfragen antwortet\n/gkeep options - Einstellungen\n\nDie vollständige Liste erscheint mit /gkeep und einem unbekannten Wort, z.B. /gkeep ?",
     },
 
     -- ============================================================
@@ -606,7 +606,19 @@ local STRINGS = {
         deDE = "Noch keine Gildendaten - bitte zuerst einmal die Gildenbank öffnen.",
     },
     -- Frisch einlesen vor dem Webseiten-Export (seit 1.5.0)
-    REFRESH_START = { enUS = "Re-reading the guild bank …", deDE = "Lese Gildenbank neu ein …" },
+    REFRESH_START = {
+        enUS = "Re-reading the guild bank (%d tab(s), at most %d seconds) …",
+        deDE = "Lese Gildenbank neu ein (%d Fach/Fächer, höchstens %d Sekunden) …",
+    },
+    REFRESH_PROGRESS = { enUS = "Re-reading the guild bank … %s", deDE = "Lese Gildenbank neu ein … %s" },
+    PROGRESS_ITEMS = { enUS = "contents of tab %d of %d", deDE = "Inhalt Fach %d von %d" },
+    PROGRESS_LOG = { enUS = "log of tab %d of %d", deDE = "Log Fach %d von %d" },
+    PROGRESS_MONEYLOG = { enUS = "money log", deDE = "Geld-Log" },
+    PROGRESS_FINAL = { enUS = "final check", deDE = "letzter Abgleich" },
+    WEB_FRESH_RECENT = {
+        enUS = "Freshly read from the open guild bank (%d seconds ago, nothing changed since).",
+        deDE = "Frisch aus der geöffneten Gildenbank gelesen (vor %d Sekunden, seitdem keine Änderung).",
+    },
     REFRESH_RUNNING = {
         enUS = "The guild bank is being re-read right now - the code follows in a moment.",
         deDE = "Die Gildenbank wird gerade neu eingelesen – der Code kommt gleich.",
@@ -648,6 +660,43 @@ local STRINGS = {
     CORE_HELP_NAMES = {
         enUS = "/gkeep namen              - show how Grindkeep sees names (troubleshooting)",
         deDE = "/gkeep namen              - zeigt, wie Grindkeep Namen sieht (Fehlersuche)",
+    },
+    CORE_HELP_BANKPROBE = {
+        enUS = "/gkeep bankprobe          - with the guild bank open: what the game answers to the bank queries (troubleshooting)",
+        deDE = "/gkeep bankprobe          - bei offener Gildenbank: was das Spiel auf die Abfragen antwortet (Fehlersuche)",
+    },
+    CORE_PROBE_DECIMAL = { enUS = ".", deDE = "," },
+    CORE_PROBE_EVENTS = { enUS = "%dx (after %s s)", deDE = "%dx (nach %s s)" },
+    CORE_PROBE_START = {
+        enUS = "Bank probe: %d queries one after another, takes about %d seconds. Please keep the guild bank open …",
+        deDE = "Bankprobe: %d Abfragen nacheinander, dauert etwa %d Sekunden. Bitte die Gildenbank offen lassen …",
+    },
+    CORE_PROBE_HEADER = {
+        enUS = "Bank probe: %d tab(s) bought, the game allows at most %s. Viewable: %s",
+        deDE = "Bankprobe: %d Fach/Fächer gekauft, das Spiel erlaubt höchstens %s. Einsehbar: %s",
+    },
+    CORE_PROBE_VIEW = { enUS = "tab %d %s", deDE = "Fach %d %s" },
+    CORE_PROBE_TAB = {
+        enUS = "Tab %d: contents query BAGSLOTS_CHANGED %s, LOG_UPDATE %s. Log query LOG_UPDATE %s, BAGSLOTS_CHANGED %s",
+        deDE = "Fach %d: Inhalt-Abfrage BAGSLOTS_CHANGED %s, LOG_UPDATE %s. Log-Abfrage LOG_UPDATE %s, BAGSLOTS_CHANGED %s",
+    },
+    CORE_PROBE_MONEY = {
+        enUS = "Money log query LOG_UPDATE %s, BAGSLOTS_CHANGED %s. Balance %s. GUILDBANK_UPDATE_MONEY registered: %s, seen %d time(s) this session",
+        deDE = "Geld-Log-Abfrage LOG_UPDATE %s, BAGSLOTS_CHANGED %s. Kontostand %s. GUILDBANK_UPDATE_MONEY angemeldet: %s, in dieser Sitzung %d-mal gesehen",
+    },
+    CORE_PROBE_SLOT = { enUS = "slot %d %s (%d)", deDE = "Platz %d %s (%d)" },
+    CORE_PROBE_SLOTS = {
+        enUS = "Tab 1: %d slot(s) used, the first: %s",
+        deDE = "Fach 1: %d Plätze belegt, die ersten: %s",
+    },
+    CORE_PROBE_KEEP = {
+        enUS = "Tab 1 still unchanged in memory after querying the other tabs: %s",
+        deDE = "Fach 1 nach den Abfragen der anderen Fächer noch unverändert im Speicher: %s",
+    },
+    CORE_PROBE_KEEP_EMPTY = { enUS = "cannot tell (tab 1 empty)", deDE = "nicht prüfbar (Fach 1 leer)" },
+    CORE_PROBE_CLOSED = {
+        enUS = "Bank probe cancelled: guild bank closed.",
+        deDE = "Bankprobe abgebrochen: Gildenbank geschlossen.",
     },
     CORE_NAMES_SELF = {
         enUS = "You: \"%s\" -> key \"%s\" (realm: %s)",
@@ -1071,8 +1120,8 @@ local STRINGS = {
     EXPORT_COL_ITEMS_OUT = { enUS = "Items out", deDE = "Gegenstände raus" },
     HELP_H_STORAGE = { enUS = "Storage alts, collect list, export", deDE = "Lager-Twinks, Sammelliste, Export" },
     HELP_T_STORAGE = {
-        enUS = "No guild bank yet, or the bank is full? Log in your bank alt, open the Stock tab and tick \"This character is a storage alt\". Grindkeep then records its bags and - whenever you open it - its bank. Stock, minimum amounts and the collect list count guild bank and storage alts together.\n\nCollect list: what the guild is collecting right now, with target amount and note. With an item, the progress is counted automatically.\n\nExport (gear menu or the buttons on the pages): collect list, stock, transactions or balances as ready-made Discord text or as a spreadsheet.\n\nWebsite code: with the guild bank open, Grindkeep first re-reads logs, contents of all tabs and the balance (at most 4 seconds) and then builds the code, including tabs and slots for the tab view on the website. With the bank closed it uses the saved data and tells you how old it is.",
-        deDE = "Noch keine Gildenbank, oder die Bank ist voll? Bank-Twink einloggen, im Reiter Bestand den Haken \"Dieser Charakter ist ein Lager-Twink\" setzen. Grindkeep erfasst dann seine Taschen und - sobald du sie öffnest - seine Bank. Bestand, Mindestmengen und Sammelliste zählen Gildenbank und Lager-Twinks zusammen.\n\nSammelliste: was die Gilde gerade sammelt, mit Zielmenge und Notiz. Mit Gegenstand zählt Grindkeep den Stand selbst.\n\nExport (Zahnrad-Menü oder die Knöpfe auf den Seiten): Sammelliste, Bestand, Vorgänge oder Bilanzen als fertiger Discord-Text oder als Tabelle.\n\nWebseiten-Code: Bei offener Gildenbank liest Grindkeep vorher Logs, Inhalt aller Fächer und Kontostand neu ein (höchstens 4 Sekunden) und baut erst dann den Code, mit Fächern und Plätzen für die Fächer-Ansicht der Webseite. Bei geschlossener Bank nimmt es den gespeicherten Stand und sagt, wie alt er ist.",
+        enUS = "No guild bank yet, or the bank is full? Log in your bank alt, open the Stock tab and tick \"This character is a storage alt\". Grindkeep then records its bags and - whenever you open it - its bank. Stock, minimum amounts and the collect list count guild bank and storage alts together.\n\nCollect list: what the guild is collecting right now, with target amount and note. With an item, the progress is counted automatically.\n\nExport (gear menu or the buttons on the pages): collect list, stock, transactions or balances as ready-made Discord text or as a spreadsheet.\n\nWebsite code: with the guild bank open, Grindkeep first re-reads logs, contents of all tabs and the balance (a few seconds per tab) and then builds the code, including tabs and slots for the tab view on the website. With the bank closed it uses the saved data and tells you how old it is.",
+        deDE = "Noch keine Gildenbank, oder die Bank ist voll? Bank-Twink einloggen, im Reiter Bestand den Haken \"Dieser Charakter ist ein Lager-Twink\" setzen. Grindkeep erfasst dann seine Taschen und - sobald du sie öffnest - seine Bank. Bestand, Mindestmengen und Sammelliste zählen Gildenbank und Lager-Twinks zusammen.\n\nSammelliste: was die Gilde gerade sammelt, mit Zielmenge und Notiz. Mit Gegenstand zählt Grindkeep den Stand selbst.\n\nExport (Zahnrad-Menü oder die Knöpfe auf den Seiten): Sammelliste, Bestand, Vorgänge oder Bilanzen als fertiger Discord-Text oder als Tabelle.\n\nWebseiten-Code: Bei offener Gildenbank liest Grindkeep vorher Logs, Inhalt aller Fächer und Kontostand neu ein (je Fach wenige Sekunden) und baut erst dann den Code, mit Fächern und Plätzen für die Fächer-Ansicht der Webseite. Bei geschlossener Bank nimmt es den gespeicherten Stand und sagt, wie alt er ist.",
     },
     -- seit 1.4.2: volle Namen statt nur Vorname
     CORE_ALTS_AMBIGUOUS = {
