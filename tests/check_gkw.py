@@ -30,7 +30,7 @@ def check(cond, msg):
 
 
 EXPECTED = {2770: (7, 7), 19019: (2, 7), 2589: (7, 5), 13444: (0, 1)}
-ADDON_VERSION = "1.5.0"
+ADDON_VERSION = "1.5.1"
 
 
 def rows_of(code: str) -> list[list[str]]:
