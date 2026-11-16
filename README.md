@@ -20,7 +20,7 @@ Grindkeep merkt sich, was in der Gildenbank passiert, und zeigt es übersichtlic
 - **Lager-Twinks:** eigene Charaktere als Lager markieren, Taschen und Bank werden dann automatisch erfasst.
 - **Sammelliste:** Ziele wie „200 Kupfererz für die Bank“ anlegen und den Fortschritt verfolgen.
 - **Export:** Sammelliste, Bestand, Vorgänge und Bilanz als Discord-Text (automatisch in Nachrichten unter 2000 Zeichen geteilt), als CSV für Excel/Google Sheets oder als reinen Text.
-- **Gilden-Webseite:** im Export-Fenster das Format „Webseite“ wählen (oder Zahnrad → „Für die Webseite exportieren …“) – der Code wird auf der Gilden-Webseite eingefügt. Ist die Gildenbank dabei offen, liest Grindkeep vorher alles neu ein (Logs, Inhalt jedes Fachs, Kontostand; höchstens 4 Sekunden). Der Code enthält seit 1.5.0 auch Fächer und Plätze für die Fächer-Ansicht der Webseite.
+- **Gilden-Webseite:** im Export-Fenster das Format „Webseite“ wählen (oder Zahnrad → „Für die Webseite exportieren …“) – der Code wird auf der Gilden-Webseite eingefügt. Ist die Gildenbank dabei offen, liest Grindkeep vorher alles neu ein (Inhalt und Log jedes Fachs, Kontostand; je Fach höchstens gut 2 Sekunden, bei bis zu 8 Fächern). Der Code enthält seit 1.5.0 auch Fächer und Plätze für die Fächer-Ansicht der Webseite.
 - **Beute:** optional, wer in Gruppe oder Raid welchen Gegenstand bekommen hat.
 - **Designs:** Klassisch (passend zu WoW), Modern, Minimal und Glas, dazu eine frei wählbare Akzentfarbe (Zahnrad oben rechts).
 
@@ -29,6 +29,7 @@ Grindkeep merkt sich, was in der Gildenbank passiert, und zeigt es übersichtlic
 - Der Reiter **Grindkeep** an der Gildenbank öffnet das Fenster, ebenso `/gkeep` oder das Addon-Menü an der Minikarte.
 - Das Protokoll wird eingelesen, sobald die Gildenbank geöffnet ist, und bei offener Bank nach jeder Ein- oder Auszahlung kurz nachgelesen. Blizzard speichert nur die letzten Vorgänge je Fach, deshalb die Bank ruhig regelmäßig öffnen.
 - `/gkeep help` zeigt alle Befehle, z. B. `/gkeep lager an`, `/gkeep sammel`, `/gkeep bericht bestand`.
+- Fehlersuche: `/gkeep bankprobe` zeigt bei offener Gildenbank in wenigen Zeilen, was das Spiel auf die Gildenbank-Abfragen antwortet (Fächer, Ereignisse je Abfrage, Kontostand, Lage der ersten Plätze). `/gkeep namen` zeigt, wie Grindkeep Namen sieht.
 
 ### Hinweis zu WoW Forever (Beta)
 
@@ -49,7 +50,7 @@ Grindkeep records what happens in your guild bank and shows it in one tabbed win
 - **Storage alts:** mark your own characters as storage; their bags and bank are recorded automatically.
 - **Collection list:** goals such as "200 Copper Ore for the bank" with progress tracking.
 - **Export:** collection list, stock, transactions and balances as Discord text (split into messages below 2000 characters), CSV for Excel/Google Sheets, or plain text.
-- **Guild website:** pick the "Website" format in the export window (or gear menu → "Code for the website ...") and paste the code on your guild website. With the guild bank open, Grindkeep first re-reads everything (logs, contents of every tab, balance; at most 4 seconds). Since 1.5.0 the code also contains tabs and slots for the tab view on the website.
+- **Guild website:** pick the "Website" format in the export window (or gear menu → "Code for the website ...") and paste the code on your guild website. With the guild bank open, Grindkeep first re-reads everything (contents and log of every tab, balance; at most a little over 2 seconds per tab, up to 8 tabs). Since 1.5.0 the code also contains tabs and slots for the tab view on the website.
 - **Loot:** optional record of who received which item in groups and raids.
 - **Skins:** Classic (WoW style), Modern, Minimal and Glass, plus an accent colour of your choice (gear icon, top right).
 
@@ -57,7 +58,7 @@ The interface is currently in German; English texts are partly available.
 
 ### Usage
 
-Open the window with the **Grindkeep** tab at the guild bank, with `/gkeep`, or from the addon compartment on the minimap. `/gkeep help` lists all commands.
+Open the window with the **Grindkeep** tab at the guild bank, with `/gkeep`, or from the addon compartment on the minimap. `/gkeep help` lists all commands. For troubleshooting, `/gkeep bankprobe` (guild bank open) shows what the game answers to the guild bank queries.
 
 ---
 

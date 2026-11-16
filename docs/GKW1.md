@@ -1,6 +1,6 @@
 # Grindkeep → Webseite: Austauschformat GKW1
 
-Stand: Grindkeep 1.5.0 (Beta), 15.11.2026 (Ergänzung: Zeilen F und P für Fächer und Plätze). Davor 1.4.2, 08.10.2026 (Klasse und Unterklasse in der I-Zeile). Ursprünglich Grindkeep 1.4.0, 30.09.2026. Erzeugt im Spiel mit `/gkeep webseite` (Standard: seit dem letzten Export mit 7 Tagen Überlappung), `/gkeep webseite alles` oder `/gkeep webseite <Tage>`. Quelle: `WebExport.lua` im Addon.
+Stand: Grindkeep 1.5.0 (Beta), 16.11.2026 (Ergänzung: Zeilen F und P für Fächer und Plätze, bis zu 8 Fächer, Fach-Nummer als Kennung). Davor 1.4.2, 08.10.2026 (Klasse und Unterklasse in der I-Zeile). Ursprünglich Grindkeep 1.4.0, 30.09.2026. Erzeugt im Spiel mit `/gkeep webseite` (Standard: seit dem letzten Export mit 7 Tagen Überlappung), `/gkeep webseite alles` oder `/gkeep webseite <Tage>`. Quelle: `WebExport.lua` im Addon.
 
 ## Hülle
 
@@ -14,7 +14,7 @@ GKW1:<Base64 der Nutzlast>:<Adler-32 der Nutzlast als 8 Hex-Zeichen, klein>
 
 ## Nutzlast
 
-UTF-8-Text, Zeilen mit `\n`, Felder mit Tabulator. Erstes Feld = Zeilenart. Fehlende Zahlen stehen als `0`, fehlende Texte leer. Texte enthalten nie Tabulator/Zeilenumbruch und keine WoW-Steuerzeichen.
+UTF-8-Text, Zeilen mit `\n`, Felder mit Tabulator. Erstes Feld = Zeilenart. Fehlende Zahlen stehen als `0`, fehlende Texte leer. Texte enthalten nie Tabulator, Zeilenumbruch oder andere Steuerzeichen (alle Zeichen < 0x20 und 0x7F werden zu Leerzeichen) und keine WoW-Steuerzeichen.
 
 | Art | Felder (nach der Art) |
 |---|---|
@@ -52,9 +52,9 @@ Die Formatversion bleibt `1`. Es kommen zwei neue Zeilenarten dazu; ältere Lese
 F	<Fach-Nr>	<Fachname>	<sichtbar>	<belegt>
 ```
 
-- Fach-Nr.: 1 … Anzahl gekaufter Fächer (`GetNumGuildBankTabs`), lückenlos, eine Zeile je gekauftem Fach.
+- Fach-Nr.: 1 … Anzahl gekaufter Fächer (`GetNumGuildBankTabs`), lückenlos, eine Zeile je gekauftem Fach. Höchstens 8 (so viele erlaubt das Spiel laut Betreiber höchstens). Die Fach-Nummer ist die Kennung des Fachs: Fächer können im Spiel umbenannt werden; Zuordnung immer über die Nummer, gezeigt wird der Name aus dem neuesten Export (Entscheidung des Betreibers, 16.11.).
 - Fachname: wie im Spiel (bereinigt wie alle Texte), darf leer sein.
-- sichtbar: `1` = der Exporteur darf das Fach ansehen und es wurde vollständig gelesen; `0` = nicht einsehbar oder nicht gelesen (dann gibt es für dieses Fach keine P-Zeilen und die Webseite zeigt „für den Exporteur nicht einsehbar“ statt leerer Plätze).
+- sichtbar: `1` = der Exporteur darf das Fach ansehen und es wurde vollständig gelesen; `0` = nicht einsehbar oder nicht gelesen (dann gibt es für dieses Fach keine P-Zeilen und die Webseite zeigt statt leerer Plätze den Satz „Dieses Fach konnte beim Export nicht eingesehen werden.“).
 - belegt: Anzahl belegter Plätze in diesem Fach = Anzahl der P-Zeilen dieses Fachs (Kontrolle; bei sichtbar = 0 steht 0).
 
 **Zeile P – ein belegter Platz**
@@ -66,20 +66,28 @@ P	<Fach-Nr>	<Platz>	<ItemID>	<Menge>
 - Platz: 1 … 98, die Platznummer des Spiels (`GetGuildBankItemInfo(tab, slot)`).
 - Nur belegte Plätze, nur in Fächern mit sichtbar = 1. ItemID > 0, Menge ≥ 1.
 - Lage im Raster (14 Spalten × 7 Zeilen, wie im Spiel spaltenweise von oben nach unten): Spalte = (Platz − 1) div 7 (0 … 13), Zeile = (Platz − 1) mod 7 (0 … 6). Platz 1 = oben links, Platz 7 = unten links, Platz 8 = oben in der zweiten Spalte, Platz 92 = oben rechts, Platz 98 = unten rechts. Die Webseite zeichnet 7 Doppelspalten (Spalten 0+1, 2+3, …) mit kleinem Abstand dazwischen.
-- Qualität und Klasse je Gegenstand kommen wie bisher über die I-Zeile (auch für Gegenstände, die nur in P vorkommen, schreibt Grindkeep eine I-Zeile).
+- Qualität und Klasse je Gegenstand kommen wie bisher über die I-Zeile (auch für Gegenstände, die nur in P vorkommen, eine I-Zeile schreiben).
 
-**Wann Grindkeep F/P schreibt**
-
-- Grundlage ist der zuletzt gespeicherte Inhalt der Fächer (beim Öffnen der Bank, beim Nachlesen nach Ein-/Auszahlungen und vor dem Webseiten-Export bei offener Bank neu gelesen). Bei geschlossener Bank ist das der Stand des letzten Einlesens – derselbe, aus dem auch die S-Zeilen stammen.
-- Ein Fach gilt nur als sichtbar = 1, wenn es bei diesem Einlesen vollständig gelesen wurde: einsehbar, die Antwort des Servers kam an, und jeder belegte Platz lieferte eine ItemID. Sonst sichtbar = 0 ohne P-Zeilen (keine geratenen Plätze).
-- Wurde kein Fach vollständig gelesen (oder stammen die gespeicherten Daten noch aus 1.4.2 ohne Plätze), schreibt Grindkeep gar keine F/P-Zeilen.
+**Reihenfolge in der Nutzlast:** H, T…, S…, C…, I…, F…, P…, E (E bleibt die letzte Zeile).
 
 **Regeln für die Webseite**
 
 - Export ohne F-Zeilen (bis Grindkeep 1.4.2): weiter voll lesbar; es gibt dann keine Platzdaten → Hinweis „Für die Fächer-Ansicht bitte mit Grindkeep neu exportieren“ und Liste.
-- F ohne passende P-Anzahl (belegt ≠ gelesene P-Zeilen des Fachs), Platz außerhalb 1 … 98, doppelter Platz, Fach-Nr. ohne F-Zeile: Import nicht abbrechen, aber die Platzdaten dieses Imports verwerfen und in der Vorschau klar melden („Platzdaten unvollständig – Fächer-Ansicht bleibt beim letzten Stand“ bzw. ohne Stand: Hinweis wie oben).
+- F ohne passende P-Anzahl (belegt ≠ gelesene P-Zeilen des Fachs), Platz außerhalb 1 … 98, doppelter Platz, Fach-Nr. ohne F-Zeile: Import nicht abbrechen, aber die Platzdaten dieses Imports verwerfen und in der Vorschau klar melden („Platzdaten unvollständig – nach dem Übernehmen gibt es keine Fächer-Ansicht, bis ein vollständiger Export kommt“). Entscheidung 16.11.: Fehlerhafte Platzdaten werden behandelt wie ein Export ohne Platzdaten – es bleibt kein älterer Fächer-Stand neben einer neueren Liste stehen.
 - Platzdaten sind eine Momentaufnahme wie der Bestand: bei jedem übernommenen Import mit Platzdaten komplett ersetzen.
 - Das Bankguthaben kommt wie bisher aus der H-Zeile.
+
+**Zusicherung des Addons (16.11.)**
+
+- Jeder Gegenstand, der in einer P-Zeile vorkommt, steht auch in einer S-Zeile (Bestand) – die Webseite nimmt Name und Symbol von dort.
+- Texte (Fachname) enthalten keine Steuerzeichen (alle Zeichen < 0x20 und 0x7F werden durch Leerzeichen ersetzt).
+
+**Wann Grindkeep F/P schreibt**
+
+- Grundlage ist der zuletzt gespeicherte Inhalt der Fächer: beim Öffnen der Bank und vor dem Webseiten-Export bei offener Bank vom Server neu angefordert, nach Ein- und Auszahlungen aus dem Speicher des Clients nachgelesen. Bei geschlossener Bank ist das der Stand des letzten Einlesens – derselbe, aus dem auch die S-Zeilen stammen.
+- Ein Fach gilt nur als sichtbar = 1, wenn der Server seinen Inhalt in diesem Bankbesuch geliefert hat und jeder belegte Platz eine ItemID lieferte. Sonst sichtbar = 0 ohne P-Zeilen (keine geratenen Plätze).
+- Wurde kein Fach vollständig gelesen (oder stammen die gespeicherten Daten noch aus 1.4.2 ohne Plätze), schreibt Grindkeep gar keine F/P-Zeilen.
+- Die T-Zeilen nennen das Fach ebenfalls über die Nummer; ihr Feld Fachname ist der Name zur Zeit des Vorgangs. Nach einer Umbenennung haben ältere T-Zeilen also noch den alten Namen – angezeigt werden soll der Name aus der neuesten F-Zeile derselben Nummer.
 
 Beispiel (Nutzlast-Ausschnitt):
 
@@ -97,7 +105,7 @@ Unbekannte Zeilenarten ignorieren (spätere Versionen dürfen Arten ergänzen). 
 ## Wichtige Eigenheiten
 
 - **Zeiten sind Näherungen.** WoW liefert im Bank-Log nur „vor X Jahren/Monaten/Tagen/Stunden“. Derselbe Vorgang kann in zwei Exporten um bis zu ~1,5 Std. (jung) bzw. ~10 % seines Alters (älter als 28 Tage, mindestens 3 Tage) abweichen. Grindkeep selbst gleicht so ab: `Toleranz = 5400 s`, ab einem Alter von 28 Tagen `max(3 Tage, 10 % des Alters)`.
-- **Doppelt-Schutz:** Inhaltsschlüssel ohne Zeit = (Art, Aktion mit `withdrawal`→`withdraw`, Spielerschlüssel, ItemID bzw. Kupfer, Menge, Fach). Ein neuer Vorgang gilt als bekannt, wenn ein gespeicherter mit gleichem Schlüssel innerhalb der Toleranz liegt; jeder gespeicherte wird höchstens einmal zugeordnet (dem zeitlich nächsten). Mehrere gleiche Vorgänge in derselben Stunde bleiben so einzeln.
+- **Doppelt-Schutz:** Inhaltsschlüssel ohne Zeit = (Art, Aktion mit `withdrawal`→`withdraw`, Spielerschlüssel, ItemID bzw. Kupfer, Menge, Fach-Nr.; nie der Fachname). Ein neuer Vorgang gilt als bekannt, wenn ein gespeicherter mit gleichem Schlüssel innerhalb der Toleranz liegt; jeder gespeicherte wird höchstens einmal zugeordnet (dem zeitlich nächsten). Mehrere gleiche Vorgänge in derselben Stunde bleiben so einzeln.
 - **Spielerschlüssel (seit Grindkeep 1.4.2):** der volle Name mit Nachname und Bindestrich, wie im Bank-Log (z. B. „Anna Meier-Schulz“; Leerzeichen nur vereinheitlicht), und nur bei einem fremden Realm `-Realm` dahinter. Leer/`?`/`Unbekannt` = kein Spieler. Bis 1.4.1 galt nur der Vorname – dadurch fielen z. B. „Anna Meier-Schulz“ und „Anna Krause“ zusammen.
 - **Überlappung ist Absicht:** Der Standard-Export enthält die letzten 7 Tage vor dem letzten Export erneut. Der Doppelt-Schutz muss das abfangen.
 - **Bestand und Sammelliste sind Momentaufnahmen:** bei jedem Import komplett ersetzen (mit „Stand: <Exportzeit>, von <Exporteur>“).
