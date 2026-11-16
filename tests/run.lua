@@ -595,19 +595,13 @@ test("1.5.1: Gildenliste mit Luecken (Zahl stimmt, Namen fehlen noch): erst aufl
     end)
 end)
 
-test("1.5.1: eigener Charakter fehlt in der Gildenliste (alte Liste nach Gildenwechsel): nicht aufloesen", function()
+test("1.5.1: eigener Charakter fehlt in der Gildenliste, sonst vollstaendig und stabil: wird aufgeloest und genannt", function()
     WithTx({ "Krutolo Zitterhand" }, function()
         Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand" }, true)
         local g = LoadSession({ ["Kleinkrut"] = "Krutolo Zitterhand" }, 6)
-        local runs = DB.altState.runs
         RosterEvent()
-        Stub.Advance(10)
-        eq(DB.altState.runs, runs, "kein Versuch")
-        eq(AltsText(g), "Kleinkrut=Krutolo Zitterhand", "nichts aufgeloest")
-        eq(Stub.PendingTimers(), 0, "kein Dauer-Timer, wartet aufs naechste Ereignis")
-        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand" })
-        RosterEvent()
-        eq(AltsText(g), "Kleinkrut Zitterhand=Krutolo Zitterhand", "mit eigenem Charakter aufgeloest")
+        eq(AltsText(g), "Kleinkrut Zitterhand=Krutolo Zitterhand", "aufgeloest")
+        eq(Printed("CORE_ALTS_RESOLVED"), "Kleinkrut Zitterhand \226\134\146 Krutolo Zitterhand", "genannt")
     end)
 end)
 
@@ -698,21 +692,22 @@ test("1.5.1: Kurzname als Main laesst sich mit den Befehlen berichtigen", functi
     end)
 end)
 
-test("1.5.1: Gildenwechsel in der Sitzung, alte Gildenliste steht noch (eigener Charakter darin): nicht aufloesen", function()
+test("1.5.1: Gildenwechsel in der Sitzung, alte Gildenliste steht noch: nicht aufloesen", function()
     local otherKey = "Zweite Gilde-" .. Stub.realm
     local savedInfo = _G.GetGuildInfo
     local ok, err = pcall(function()
         GrindkeepDB.guilds[otherKey] = nil
         local other = DB.EnsureGuildData(otherKey)
         other.alts = { ["Kleinkrut"] = "Zoltan Schattenfell" }
-        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand" })
+        -- beide Listen ohne den eigenen Charakter: der Schutz haengt nicht daran
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand" }, true)
         LoadSession({ ["Geistling"] = "Krutolo Zitterhand" }, 6)
         RosterEvent()
         _G.GetGuildInfo = function() return "Zweite Gilde", "Mitglied", 3, nil end
         RosterEvent() -- Ereignis, aber noch die Liste der ersten Gilde
         Stub.Advance(10)
         eq(AltsText(other), "Kleinkrut=Zoltan Schattenfell", "nicht mit der alten Liste aufgeloest")
-        Stub.roster = RawRoster({ "Zoltan Schattenfell", "Kleinkrut Grauhaar" })
+        Stub.roster = RawRoster({ "Zoltan Schattenfell", "Kleinkrut Grauhaar" }, true)
         RosterEvent()
         eq(AltsText(other), "Kleinkrut Grauhaar=Zoltan Schattenfell", "mit der neuen Liste aufgeloest")
     end)

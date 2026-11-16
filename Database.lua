@@ -1848,11 +1848,10 @@ end
 -- 1.5.0 schon umgestellt hat. Erst wenn die Gildenliste vollstaendig wirkt:
 --   - Mitgliederzahl > 0 und bei zwei aufeinanderfolgenden Pruefungen gleich,
 --   - jeder Eintrag 1 bis Mitgliederzahl liefert einen Namen,
---   - der eigene Charakter steht in der Liste,
 --   - nach einem Gildenwechsel in dieser Sitzung: es ist nicht mehr die
 --     Liste, die beim Wechsel im Spiel stand (die der alten Gilde).
 -- Sonst altState.waiting = true: Core.lua prueft nach kurzer Zeit erneut
--- (fehlt nur der eigene Charakter: beim naechsten Ereignis).
+-- (alte Liste nach Gildenwechsel: beim naechsten Ereignis).
 -- Ein neuer Versuch nur, wenn sich Vorgaenge, Loot oder Gildenliste
 -- seitdem geaendert haben. Rueckgabe:
 --   1., 2. nicht eindeutige und nicht gefundene Kurznamen nach diesem
@@ -1880,16 +1879,13 @@ function Database.ResolveShortAlts()
     end
     local sig = #(g.transactions or {}) .. ":" .. #(g.loot or {}) .. ":" .. members
     if altState.sig == sig then return nil end
-    -- Gildenliste lesen; Luecken oder fehlender eigener Charakter: noch
-    -- nicht vollstaendig, sig bleibt offen (neuer Versuch auch bei gleicher
-    -- Zahl)
-    local roster, gap, meFound = {}, false, false
-    local me = _G.GrindkeepNames.Me()
+    -- Gildenliste lesen; Luecken: noch nicht vollstaendig, sig bleibt offen
+    -- (neuer Versuch auch bei gleicher Zahl)
+    local roster, gap = {}, false
     for i = 1, members do
         local n = GetGuildRosterInfo and GetGuildRosterInfo(i)
         if type(n) == "string" and n ~= "" then
             roster[#roster + 1] = n
-            if me and not meFound and _G.GrindkeepNames.Same(n, me) then meFound = true end
         else
             gap = true
         end
@@ -1897,12 +1893,6 @@ function Database.ResolveShortAlts()
     if gap then
         altState.count = nil
         altState.waiting = true
-        return nil
-    end
-    if not meFound then
-        -- erst bei geaenderten Quellen (oder Zahl) neu lesen, nicht bei
-        -- jedem Ereignis
-        altState.sig = sig
         return nil
     end
     if altState.staleRoster then
