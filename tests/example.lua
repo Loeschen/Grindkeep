@@ -112,6 +112,13 @@ Stub.bank.slots[1][98] = { id = 19019, count = 1 }
 Stub.bank.slots[2] = {}
 Stub.bank.slots[2][1] = { id = 13444, count = 10 }
 Stub.bank.slots[2][15] = { id = 13444, count = 5 }
+-- Weitere Qualitaeten fuer die Farben der Webseite: grau, blau, lila
+Stub.items[3000] = { name = "Zerbrochener Fangzahn", quality = 0, type = "Plunder", class = 15, subclass = 0 }
+Stub.items[7910] = { name = "Sternrubin", quality = 3, type = "Handwerkswaren", class = 7, subclass = 7 }
+Stub.items[13926] = { name = "Goldene Perle", quality = 4, type = "Handwerkswaren", class = 7, subclass = 7 }
+Stub.bank.slots[2][2] = { id = 3000, count = 7 }
+Stub.bank.slots[2][43] = { id = 7910, count = 2 }
+Stub.bank.slots[2][98] = { id = 13926, count = 1 }
 Stub.bank.balance = 12345678
 
 DB.SetMinimum(2770, 100, "Kupfererz")
@@ -120,10 +127,10 @@ DB.AddCollectEntry({ itemID = 2770, itemName = "Kupfererz", target = 200, note =
 DB.AddCollectEntry({ itemName = "Gold für Fach 3", target = 1 })
 
 -- Bank oeffnen, der "Server" beantwortet jede Abfrage, Bank schliessen
+Stub.SetServer({ lat = 0.1 })
 Stub.ResetQueries()
 Stub.Fire("GUILDBANKFRAME_OPENED")
-Stub.Advance(0.6)
-Stub.Serve()
+Stub.Advance(10)
 Stub.Fire("GUILDBANKFRAME_CLOSED")
 
 local codeNew = Web.BuildCode("alles")

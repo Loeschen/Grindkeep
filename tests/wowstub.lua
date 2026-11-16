@@ -396,6 +396,71 @@ function Stub.ResetQueries()
     Stub.served = 0
 end
 
+-- Selbsttaetiger "Server" (seit 1.5.0, nach den Nachbauten der Pruefung):
+-- jede Abfrage wird nach lat Sekunden mit dem passenden Ereignis
+-- beantwortet, mit dup zusaetzlich ein zweites Mal dup Sekunden spaeter.
+-- drop(q) = true: diese Abfrage bleibt unbeantwortet. cache = true: die
+-- Get-Funktionen lesen einen Client-Zwischenspeicher, der erst mit der
+-- Antwort den Stand des Servers (Stub.bank) uebernimmt.
+-- Stub.SetServer(nil) schaltet zurueck auf Stub.Serve (von Hand).
+local GET_NAMES = { "GetGuildBankTransaction", "GetGuildBankMoneyTransaction", "GetGuildBankItemInfo",
+    "GetGuildBankItemLink" }
+local plain = {}
+local function copyList(t)
+    local c = {}
+    for k, v in pairs(t or {}) do c[k] = v end
+    return c
+end
+function Stub.SetServer(opts)
+    if not plain.QueryGuildBankLog then
+        plain.QueryGuildBankLog, plain.QueryGuildBankTab = _G.QueryGuildBankLog, _G.QueryGuildBankTab
+        for _, n in ipairs(GET_NAMES) do plain[n] = _G[n] end
+    end
+    Stub.server = opts
+    _G.QueryGuildBankLog, _G.QueryGuildBankTab = plain.QueryGuildBankLog, plain.QueryGuildBankTab
+    for _, n in ipairs(GET_NAMES) do _G[n] = plain[n] end
+    if not opts then return end
+    local cache = { logs = {}, slots = {}, money = {} }
+    Stub.cache = cache
+    if opts.cache then
+        for t, v in pairs(Stub.bank.logs) do cache.logs[t] = copyList(v) end
+        for t, v in pairs(Stub.bank.slots) do cache.slots[t] = copyList(v) end
+        cache.money = copyList(Stub.bank.money)
+        local function withCache(fn)
+            return function(...)
+                local logs, slots, money = Stub.bank.logs, Stub.bank.slots, Stub.bank.money
+                Stub.bank.logs, Stub.bank.slots, Stub.bank.money = cache.logs, cache.slots, cache.money
+                local r = { fn(...) }
+                Stub.bank.logs, Stub.bank.slots, Stub.bank.money = logs, slots, money
+                return unpack(r, 1, 10)
+            end
+        end
+        for _, n in ipairs(GET_NAMES) do _G[n] = withCache(plain[n]) end
+    end
+    local function answer(kind, tab)
+        local q = { kind = kind, tab = tab, at = Stub.clock }
+        table.insert(Stub.queries, q)
+        if opts.drop and opts.drop(q) then return end
+        local ev = kind == "log" and "GUILDBANKLOG_UPDATE" or "GUILDBANKBAGSLOTS_CHANGED"
+        local function fire()
+            if opts.cache then
+                if kind == "tab" then cache.slots[tab] = copyList(Stub.bank.slots[tab])
+                elseif tab == (MAX_GUILDBANK_TABS or 8) + 1 then cache.money = copyList(Stub.bank.money)
+                else cache.logs[tab] = copyList(Stub.bank.logs[tab]) end
+            end
+            Stub.answered = (Stub.answered or 0) + 1
+            Stub.Fire(ev)
+        end
+        local lat = opts.lat or 0.1
+        if lat >= 0 then table.insert(Stub.timers, { due = Stub.clock + lat, fn = fire }) end
+        if opts.dup then
+            table.insert(Stub.timers, { due = Stub.clock + lat + opts.dup, fn = function() Stub.Fire(ev) end })
+        end
+    end
+    _G.QueryGuildBankLog = function(t) answer("log", t) end
+    _G.QueryGuildBankTab = function(t) answer("tab", t) end
+end
+
 -- OnUpdate aller Frames einmal mit elapsed Sekunden aufrufen
 function Stub.Tick(elapsed)
     for _, f in ipairs(Stub.frames) do
