@@ -25,8 +25,9 @@
       P  Fach-Nr  Platz(1-98)  ItemID  Menge         - seit 1.5.0, je belegtem Platz
          eines Fachs mit sichtbar=1. Platz = Platznummer des Spiels
          (GetGuildBankItemInfo(tab, slot)), im Raster spaltenweise: Spalte =
-         (Platz-1) div 7, Zeile = (Platz-1) mod 7. Ohne vollstaendig gelesenes
-         Fach gar keine F/P-Zeilen. Zaehlen nicht in E. Bei einem Export mit
+         (Platz-1) div 7, Zeile = (Platz-1) mod 7. Ohne gekauftes Fach oder
+         mit Daten aus 1.4.2 keine F/P-Zeilen; ist kein Fach gelesen oder
+         einsehbar, je gekauftem Fach F mit sichtbar=0. Zaehlen nicht in E. Bei einem Export mit
          frischem Einlesen hat ein Fach, dessen Inhalt nicht frisch gelesen
          und gespeichert wurde, sichtbar=0 (keine alten Plaetze). Der Fachname
          kommt bei offener Bank immer aktuell aus dem Spiel.
@@ -341,7 +342,10 @@ function WebExport.StatusNote(result)
         return note
     end
     if result.complete and result.reason == "recent" then
-        return string.format(L["WEB_FRESH_RECENT"], tonumber(result.age) or 0)
+        local age = tonumber(result.age) or 0
+        if age < 1 then return L["WEB_FRESH_RECENT_NOW"] end
+        if age < 2 then return L["WEB_FRESH_RECENT_ONE"] end
+        return string.format(L["WEB_FRESH_RECENT"], age)
     end
     if result.complete then return L["WEB_FRESH_OK"] end
     local parts = table.concat(result.missing or {}, ", ")

@@ -611,16 +611,16 @@ local STRINGS = {
     },
     -- Frisch einlesen vor dem Webseiten-Export (seit 1.5.0)
     REFRESH_START = {
-        enUS = "Re-reading the guild bank (%d tabs) … This usually takes 10 to 20 seconds, with a slow server two minutes and more.",
-        deDE = "Lese Gildenbank neu ein (%d Fächer) … Das dauert meist 10 bis 20 Sekunden, bei langsamem Server zwei Minuten und mehr.",
+        enUS = "Re-reading the guild bank (%d tabs) … This usually takes 8 to 20 seconds, with a slow server two minutes and more. Please keep the bank open until the code is there.",
+        deDE = "Lese Gildenbank neu ein (%d Fächer) … Das dauert meist 8 bis 20 Sekunden, bei langsamem Server zwei Minuten und mehr. Die Bank bitte offen lassen, bis der Code da ist.",
     },
     REFRESH_START_NONE = {
-        enUS = "Re-reading the guild bank (no tab viewable, only the money log) … This usually takes 10 to 20 seconds, with a slow server two minutes and more.",
-        deDE = "Lese Gildenbank neu ein (kein Fach einsehbar, nur das Geld-Log) … Das dauert meist 10 bis 20 Sekunden, bei langsamem Server zwei Minuten und mehr.",
+        enUS = "Re-reading the guild bank (no tab viewable, only the money log) … This usually takes 8 to 20 seconds, with a slow server two minutes and more. Please keep the bank open until the code is there.",
+        deDE = "Lese Gildenbank neu ein (kein Fach einsehbar, nur das Geld-Log) … Das dauert meist 8 bis 20 Sekunden, bei langsamem Server zwei Minuten und mehr. Die Bank bitte offen lassen, bis der Code da ist.",
     },
     REFRESH_START_ONE = {
-        enUS = "Re-reading the guild bank (1 tab) … This usually takes 10 to 20 seconds, with a slow server two minutes and more.",
-        deDE = "Lese Gildenbank neu ein (1 Fach) … Das dauert meist 10 bis 20 Sekunden, bei langsamem Server zwei Minuten und mehr.",
+        enUS = "Re-reading the guild bank (1 tab) … This usually takes 8 to 20 seconds, with a slow server two minutes and more. Please keep the bank open until the code is there.",
+        deDE = "Lese Gildenbank neu ein (1 Fach) … Das dauert meist 8 bis 20 Sekunden, bei langsamem Server zwei Minuten und mehr. Die Bank bitte offen lassen, bis der Code da ist.",
     },
     REFRESH_PROGRESS = { enUS = "Re-reading the guild bank … %s", deDE = "Lese Gildenbank neu ein … %s" },
     PROGRESS_ITEMS = { enUS = "contents of tab %d (%d of %d)", deDE = "Inhalt Fach %d (%d von %d)" },
@@ -628,10 +628,18 @@ local STRINGS = {
     PROGRESS_FOLLOWUP = { enUS = "re-reading: %s", deDE = "Nachlesen: %s" },
     PROGRESS_MONEYLOG = { enUS = "money log", deDE = "Geld-Log" },
     PROGRESS_RETRY = { enUS = "retry: %s", deDE = "Wiederholung: %s" },
-    PROGRESS_FINAL = { enUS = "final check", deDE = "letzter Abgleich" },
+    PROGRESS_FINAL = { enUS = "final check, please keep the bank open", deDE = "letzter Abgleich, die Bank bitte noch offen lassen" },
     WEB_FRESH_RECENT = {
         enUS = "Freshly read from the open guild bank (%d seconds ago, nothing changed since).",
         deDE = "Frisch aus der geöffneten Gildenbank gelesen (vor %d Sekunden, seitdem keine Änderung).",
+    },
+    WEB_FRESH_RECENT_ONE = {
+        enUS = "Freshly read from the open guild bank (1 second ago, nothing changed since).",
+        deDE = "Frisch aus der geöffneten Gildenbank gelesen (vor 1 Sekunde, seitdem keine Änderung).",
+    },
+    WEB_FRESH_RECENT_NOW = {
+        enUS = "Freshly read from the open guild bank (just now, nothing changed since).",
+        deDE = "Frisch aus der geöffneten Gildenbank gelesen (gerade eben, seitdem keine Änderung).",
     },
     REFRESH_RUNNING = {
         enUS = "The guild bank is being re-read right now - the code follows in a moment.",
@@ -644,7 +652,9 @@ local STRINGS = {
         enUS = "slots of tab %d (an item was not loaded yet)",
         deDE = "Plätze von Fach %d (ein Gegenstand war noch nicht geladen)",
     },
-    REFRESH_PART_NOTABS = { enUS = "tab contents (no tab viewable)", deDE = "Inhalt der Fächer (kein Fach einsehbar)" },
+    REFRESH_PART_TABHIDDEN = { enUS = "tab %d (not viewable)", deDE = "Fach %d (nicht einsehbar)" },
+    REFRESH_PART_TABNEW = { enUS = "tab %d (added during the export)", deDE = "Fach %d (während des Exports dazugekommen)" },
+    REFRESH_PART_NOBANK = { enUS = "tabs (the game reports none yet)", deDE = "Fächer (das Spiel meldet noch keine)" },
     REFRESH_PART_MONEYLOG = { enUS = "money log", deDE = "Geld-Log" },
     REFRESH_PART_MONEY = { enUS = "balance", deDE = "Kontostand" },
     WEB_FRESH_OK = {
@@ -1154,8 +1164,8 @@ local STRINGS = {
     EXPORT_COL_ITEMS_OUT = { enUS = "Items out", deDE = "Gegenstände raus" },
     HELP_H_STORAGE = { enUS = "Storage alts, collect list, export", deDE = "Lager-Twinks, Sammelliste, Export" },
     HELP_T_STORAGE = {
-        enUS = "No guild bank yet, or the bank is full? Log in your bank alt, open the Stock tab and tick \"This character is a storage alt\". Grindkeep then records its bags and - whenever you open it - its bank. Stock, minimum amounts and the collect list count guild bank and storage alts together.\n\nCollect list: what the guild is collecting right now, with target amount and note. With an item, the progress is counted automatically.\n\nExport (gear menu or the buttons on the pages): collect list, stock, transactions or balances as ready-made Discord text or as a spreadsheet.\n\nWebsite code: with the guild bank open, Grindkeep first re-reads logs, contents of all tabs and the balance (a few seconds per tab) and then builds the code, including tabs and slots for the tab view on the website. With the bank closed it uses the saved data and tells you how old it is.",
-        deDE = "Noch keine Gildenbank, oder die Bank ist voll? Bank-Twink einloggen, im Reiter Bestand den Haken \"Dieser Charakter ist ein Lager-Twink\" setzen. Grindkeep erfasst dann seine Taschen und - sobald du sie öffnest - seine Bank. Bestand, Mindestmengen und Sammelliste zählen Gildenbank und Lager-Twinks zusammen.\n\nSammelliste: was die Gilde gerade sammelt, mit Zielmenge und Notiz. Mit Gegenstand zählt Grindkeep den Stand selbst.\n\nExport (Zahnrad-Menü oder die Knöpfe auf den Seiten): Sammelliste, Bestand, Vorgänge oder Bilanzen als fertiger Discord-Text oder als Tabelle.\n\nWebseiten-Code: Bei offener Gildenbank liest Grindkeep vorher Logs, Inhalt aller Fächer und Kontostand neu ein (je Fach wenige Sekunden) und baut erst dann den Code, mit Fächern und Plätzen für die Fächer-Ansicht der Webseite. Bei geschlossener Bank nimmt es den gespeicherten Stand und sagt, wie alt er ist.",
+        enUS = "No guild bank yet, or the bank is full? Log in your bank alt, open the Stock tab and tick \"This character is a storage alt\". Grindkeep then records its bags and - whenever you open it - its bank. Stock, minimum amounts and the collect list count guild bank and storage alts together.\n\nCollect list: what the guild is collecting right now, with target amount and note. With an item, the progress is counted automatically.\n\nExport (gear menu or the buttons on the pages): collect list, stock, transactions or balances as ready-made Discord text or as a spreadsheet.\n\nWebsite code: with the guild bank open, Grindkeep first re-reads logs, contents of all tabs and the balance (usually 8 to 20 seconds, with a slow server two minutes and more; please keep the bank open) and then builds the code, including tabs and slots for the tab view on the website. With the bank closed it uses the saved data and tells you how old it is.",
+        deDE = "Noch keine Gildenbank, oder die Bank ist voll? Bank-Twink einloggen, im Reiter Bestand den Haken \"Dieser Charakter ist ein Lager-Twink\" setzen. Grindkeep erfasst dann seine Taschen und - sobald du sie öffnest - seine Bank. Bestand, Mindestmengen und Sammelliste zählen Gildenbank und Lager-Twinks zusammen.\n\nSammelliste: was die Gilde gerade sammelt, mit Zielmenge und Notiz. Mit Gegenstand zählt Grindkeep den Stand selbst.\n\nExport (Zahnrad-Menü oder die Knöpfe auf den Seiten): Sammelliste, Bestand, Vorgänge oder Bilanzen als fertiger Discord-Text oder als Tabelle.\n\nWebseiten-Code: Bei offener Gildenbank liest Grindkeep vorher Logs, Inhalt aller Fächer und Kontostand neu ein (meist 8 bis 20 Sekunden, bei langsamem Server zwei Minuten und mehr; die Bank so lange offen lassen) und baut erst dann den Code, mit Fächern und Plätzen für die Fächer-Ansicht der Webseite. Bei geschlossener Bank nimmt es den gespeicherten Stand und sagt, wie alt er ist.",
     },
     -- seit 1.4.2: volle Namen statt nur Vorname
     CORE_ALTS_AMBIGUOUS = {

@@ -902,6 +902,9 @@ end
 -- Stand (wie ein nicht gelesenes Fach), sofern es dort schon Mengen hatte.
 local function SnapshotFromMemory(atRunEnd, force, confirm)
     local tabs, numTabs, names = ViewableTabs()
+    -- Meldet das Spiel (noch) kein gekauftes Fach, z. B. kurz nach dem
+    -- Oeffnen: den gespeicherten Stand gar nicht anfassen
+    if numTabs == 0 then return nil end
     local accum, tabNames = {}, {}
     local layout = { tabCount = numTabs, names = names, read = {}, slots = {} }
     local carry, anyValid, unresolved, fromMemory = {}, false, 0, {}
@@ -957,6 +960,13 @@ local function SnapshotFromMemory(atRunEnd, force, confirm)
         elseif not carry[t] then
             carry[t] = true
         end
+    end
+    -- Gekaufte, aber nicht einsehbare Faecher: ihr Bestand bleibt der
+    -- zuletzt gespeicherte (keine Plaetze). Gab es nie einen, bleiben sie leer.
+    local viewable = {}
+    for _, t in ipairs(tabs) do viewable[t] = true end
+    for t = 1, numTabs do
+        if not viewable[t] then carry[t] = true end
     end
     -- force: der Lauf hat den Inhalt angefragt - auch ohne eine einzige
     -- Antwort neu speichern (alte Mengen, aber keine alten Plaetze)
@@ -1118,7 +1128,10 @@ local function Progress()
     local part = ProgressText()
     if not part then return end
     local text = string.format(L["REFRESH_PROGRESS"], part)
-    for _, fn in pairs(progressListeners) do pcall(fn, text) end
+    if text ~= rf.lastText then
+        rf.lastText = text
+        for _, fn in pairs(progressListeners) do pcall(fn, text) end
+    end
     local now = Clock()
     if now - rf.startedAt >= PROGRESS_SECONDS and now - (rf.lastProgress or rf.startedAt) >= PROGRESS_SECONDS then
         rf.lastProgress = now
@@ -1428,6 +1441,10 @@ local namesPendingCheck -- Vorwaertsdeklaration (ReprocessPending)
 local function OnBankEvent(kind)
     if not IsBankOpen() then return end
     local now = Clock()
+    -- Ein frisches Einlesen gilt fuer einen weiteren Export nur, solange seitdem
+    -- KEIN Inhalts-, Log- oder Geld-Ereignis kam (auch Ein- und Auszahlung, die
+    -- sich aufheben, oder eine Aenderung im Sekunden-Ablesen des Kontostands)
+    lastFresh = nil
     if kind == "MONEY" then
         if ReadBankMoney() then visit.lastMoney = CurrentMoney() end
     end
@@ -1534,6 +1551,9 @@ local function Tick(elapsed)
             Reconcile(rr)
         end
     end
+    -- Fortschritt auch waehrend einer Abfrage und in der Wartezeit vor dem
+    -- letzten Abgleich (im Chat hoechstens alle PROGRESS_SECONDS)
+    if refresh and run then Progress() end
     if refresh and refresh.deadline and now >= refresh.deadline then
         CompleteRefresh("timeout")
     end
@@ -1639,13 +1659,26 @@ end
 -- Webseiten-Export: frisch einlesen (seit 1.5.0)
 -- ------------------------------------------------------------
 -- Was ist bei diesem Export NICHT frisch gelesen worden? Liste von Texten.
-local function MissingParts(tabs, fresh, incomplete, numTabs)
+-- tabs: die beim Start einsehbaren Faecher; numTabs: gekaufte Faecher (beim
+-- Ende); hidden/new: [Fach] = true fuer gekaufte, nicht einsehbare Faecher
+-- und fuer Faecher, die waehrend des Exports dazukamen.
+local function MissingParts(tabs, fresh, incomplete, numTabs, hidden, new)
     local parts = {}
-    -- Faecher gekauft, aber keines einsehbar: ehrlich sagen, nicht "frisch"
-    if #tabs == 0 and (numTabs or 0) > 0 then table.insert(parts, L["REFRESH_PART_NOTABS"]) end
-    for _, t in ipairs(tabs) do
+    -- Das Spiel meldet kein gekauftes Fach: Bestand nicht angefasst, nicht "frisch"
+    if (numTabs or 0) == 0 then table.insert(parts, L["REFRESH_PART_NOBANK"]) end
+    local inRun = {}
+    for _, t in ipairs(tabs) do inRun[t] = true end
+    local maxTab = numTabs or 0
+    for _, t in ipairs(tabs) do if t > maxTab then maxTab = t end end
+    for t = 1, maxTab do
         local logOk, invOk = fresh["log:" .. t], fresh["inv:" .. t]
-        if not logOk and not invOk then
+        if not inRun[t] then
+            if new and new[t] then
+                table.insert(parts, string.format(L["REFRESH_PART_TABNEW"], t))
+            elseif hidden and hidden[t] then
+                table.insert(parts, string.format(L["REFRESH_PART_TABHIDDEN"], t))
+            end
+        elseif not logOk and not invOk then
             table.insert(parts, string.format(L["REFRESH_PART_TAB"], t))
         elseif not logOk then
             table.insert(parts, string.format(L["REFRESH_PART_TABLOG"], t))
@@ -1685,6 +1718,13 @@ CompleteRefresh = function(reason)
     -- muss ihn dazu ein ABGLEICH nach der Antwort gespeichert haben (nach
     -- einer Ruhezeit ohne Inhalts-Ereignis, siehe Reconcile). Das sofortige
     -- Speichern direkt nach der Antwort zaehlt nicht.
+    -- Hat sich seit dem Absenden einer Log-Abfrage etwas geaendert, das noch
+    -- kein Ereignis und kein Ablesen bemerkt hat (z. B. Gold ohne Geld-Ereignis
+    -- kurz vor dem Schliessen), gilt dieses Log nicht als frisch.
+    local okChanged, changedNow = pcall(ChangedSinceLog)
+    if okChanged then
+        for _, s in ipairs(changedNow) do rf.stale[StepKey(s)] = true end
+    end
     -- Bei den Logs ebenso: frisch erst nach dem Log-Abgleich (logConfirmedAt).
     local fresh = {}
     local function check(key)
@@ -1710,6 +1750,15 @@ CompleteRefresh = function(reason)
         -- Nicht frisch gelesener Inhalt: keine (alten) Plaetze fuer dieses Fach
         if not fresh["inv:" .. t] then staleTabs[t] = true end
     end
+    -- Ebenso jedes andere gespeicherte Fach, das in diesem Export nicht
+    -- gelesen wurde (nicht einsehbar, neu, oder das Spiel meldet kein Fach)
+    local invNow = DB.GetInventory()
+    local inRf = {}
+    for _, t in ipairs(rf.tabs) do inRf[t] = true end
+    local _, numNow = ViewableTabs()
+    for t = 1, math.max(tonumber(invNow and invNow.tabCount) or 0, numNow) do
+        if not inRf[t] then staleTabs[t] = true end
+    end
     -- Gemeldet "nicht frisch": im Speicherstand merken, damit auch ein Export
     -- bei geschlossener Bank dieses Fach ohne Plaetze zeigt, bis es wieder
     -- frisch gelesen ist (siehe SnapshotFromMemory, confirm)
@@ -1724,7 +1773,19 @@ CompleteRefresh = function(reason)
     check("moneylog")
     -- Kontostand: bei offener Bank haelt der Client ihn aktuell
     if IsBankOpen() and ReadBankMoney() then fresh.money = true end
-    local result = { reason = reason, missing = MissingParts(rf.tabs, fresh, incomplete, rf.numTabs), staleTabs = staleTabs }
+    -- Einsehbare und gekaufte Faecher jetzt (bei offener Bank) mit dem Start
+    -- vergleichen: nicht einsehbare und neu dazugekommene Faecher nennen
+    local nowTabs, nowNum = rf.tabs, rf.numTabs or 0
+    if IsBankOpen() then nowTabs, nowNum = ViewableTabs() end
+    local isNow, wasStart, hidden, new = {}, {}, {}, {}
+    for _, t in ipairs(nowTabs) do isNow[t] = true end
+    for _, t in ipairs(rf.tabs) do wasStart[t] = true end
+    for t = 1, nowNum do
+        if not isNow[t] and not wasStart[t] then hidden[t] = true end
+        if isNow[t] and not wasStart[t] then new[t] = true end
+    end
+    local result = { reason = reason, missing = MissingParts(rf.tabs, fresh, incomplete, nowNum, hidden, new),
+                     staleTabs = staleTabs }
     result.complete = #result.missing == 0
     if result.complete and reason == "done" then lastFresh = { at = Clock(), result = result } end
     local waiters = rf.waiters
@@ -1873,6 +1934,8 @@ _G.GrindkeepScanner = {
     IsBankOpen = IsBankOpen,
     RefreshForExport = RefreshForExport,
     IsRefreshing = function() return refresh ~= nil end,
+    -- aktueller Fortschritt ("Inhalt Fach 3 (3 von 8)") oder nil
+    ProgressText = function() return refresh and ProgressText() or nil end,
     IsBusy = function() return run ~= nil or probe ~= nil or probeWait ~= nil end,
     -- Aktuelle Fachnamen aus dem Spiel bei offener Bank (keine Abfrage), sonst
     -- nil. Sie werden auch im Speicherstand gemerkt (nur die Namen, keine

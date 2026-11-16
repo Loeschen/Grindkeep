@@ -980,8 +980,9 @@ end
 
 -- Faecher und Plaetze fuer den Webseiten-Export (seit 1.5.0). Rueckgabe:
 -- Liste { tab, name, visible, slots = { { slot, itemID, count }, ... } } je
--- gekauftem Fach, oder nil, wenn kein Fach vollstaendig gelesen wurde.
--- Gespeicherte Daten aus aelteren Versionen haben gar keine Plaetze: nil.
+-- gekauftem Fach (auch wenn keines gelesen oder einsehbar ist: dann alle mit
+-- visible=false), oder nil ohne gekauftes Fach und bei gespeicherten Daten
+-- aus aelteren Versionen (1.4.2, ohne Plaetze).
 function Database.GetBankLayout()
     local g = GetGuildData()
     local inv = g and g.inventory

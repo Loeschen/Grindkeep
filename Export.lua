@@ -548,7 +548,7 @@ local function BuildWeb()
             result = recent
         elseif status == "started" or status == "running" then
             state.waiting = true
-            explain:SetText(string.format(L["REFRESH_PROGRESS"], ""))
+            explain:SetText(string.format(L["REFRESH_PROGRESS"], (S.ProgressText and S.ProgressText()) or ""))
             return { "" }
         end
     end
