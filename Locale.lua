@@ -611,20 +611,24 @@ local STRINGS = {
     },
     -- Frisch einlesen vor dem Webseiten-Export (seit 1.5.0)
     REFRESH_START = {
-        enUS = "Re-reading the guild bank (%d tabs) … This usually takes only seconds; with a slow server it can take up to a few minutes.",
-        deDE = "Lese Gildenbank neu ein (%d Fächer) … Das dauert meist nur Sekunden; bei langsamem Server kann es bis zu einigen Minuten dauern.",
+        enUS = "Re-reading the guild bank (%d tabs) … This usually takes 10 to 20 seconds, with a slow server two minutes and more.",
+        deDE = "Lese Gildenbank neu ein (%d Fächer) … Das dauert meist 10 bis 20 Sekunden, bei langsamem Server zwei Minuten und mehr.",
+    },
+    REFRESH_START_NONE = {
+        enUS = "Re-reading the guild bank (no tab viewable, only the money log) … This usually takes 10 to 20 seconds, with a slow server two minutes and more.",
+        deDE = "Lese Gildenbank neu ein (kein Fach einsehbar, nur das Geld-Log) … Das dauert meist 10 bis 20 Sekunden, bei langsamem Server zwei Minuten und mehr.",
     },
     REFRESH_START_ONE = {
-        enUS = "Re-reading the guild bank (1 tab) … This usually takes only seconds; with a slow server it can take up to a few minutes.",
-        deDE = "Lese Gildenbank neu ein (1 Fach) … Das dauert meist nur Sekunden; bei langsamem Server kann es bis zu einigen Minuten dauern.",
+        enUS = "Re-reading the guild bank (1 tab) … This usually takes 10 to 20 seconds, with a slow server two minutes and more.",
+        deDE = "Lese Gildenbank neu ein (1 Fach) … Das dauert meist 10 bis 20 Sekunden, bei langsamem Server zwei Minuten und mehr.",
     },
     REFRESH_PROGRESS = { enUS = "Re-reading the guild bank … %s", deDE = "Lese Gildenbank neu ein … %s" },
-    PROGRESS_ITEMS = { enUS = "contents of tab %d of %d", deDE = "Inhalt Fach %d von %d" },
-    PROGRESS_LOG = { enUS = "log of tab %d of %d", deDE = "Log Fach %d von %d" },
+    PROGRESS_ITEMS = { enUS = "contents of tab %d (%d of %d)", deDE = "Inhalt Fach %d (%d von %d)" },
+    PROGRESS_LOG = { enUS = "log of tab %d (%d of %d)", deDE = "Log Fach %d (%d von %d)" },
+    PROGRESS_FOLLOWUP = { enUS = "re-reading: %s", deDE = "Nachlesen: %s" },
     PROGRESS_MONEYLOG = { enUS = "money log", deDE = "Geld-Log" },
     PROGRESS_RETRY = { enUS = "retry: %s", deDE = "Wiederholung: %s" },
     PROGRESS_FINAL = { enUS = "final check", deDE = "letzter Abgleich" },
-    PROGRESS_RECONCILE = { enUS = "check of the tab contents", deDE = "Abgleich der Fächer" },
     WEB_FRESH_RECENT = {
         enUS = "Freshly read from the open guild bank (%d seconds ago, nothing changed since).",
         deDE = "Frisch aus der geöffneten Gildenbank gelesen (vor %d Sekunden, seitdem keine Änderung).",
@@ -640,6 +644,7 @@ local STRINGS = {
         enUS = "slots of tab %d (an item was not loaded yet)",
         deDE = "Plätze von Fach %d (ein Gegenstand war noch nicht geladen)",
     },
+    REFRESH_PART_NOTABS = { enUS = "tab contents (no tab viewable)", deDE = "Inhalt der Fächer (kein Fach einsehbar)" },
     REFRESH_PART_MONEYLOG = { enUS = "money log", deDE = "Geld-Log" },
     REFRESH_PART_MONEY = { enUS = "balance", deDE = "Kontostand" },
     WEB_FRESH_OK = {
@@ -663,8 +668,8 @@ local STRINGS = {
         deDE = "Gildenbank geschlossen: Stand von vor %s – für aktuelle Daten die Gildenbank öffnen.",
     },
     WEB_STORED_STALE = {
-        enUS = "Without slots (not freshly read at the last export): tab %s.",
-        deDE = "Ohne Plätze (beim letzten Export nicht frisch gelesen): Fach %s.",
+        enUS = "Without slots (not freshly read at the last export): %s.",
+        deDE = "Ohne Plätze (beim letzten Export nicht frisch gelesen): %s.",
     },
     WEB_STORED_NEVER = {
         enUS = "Guild bank closed and never read yet - open the guild bank for current data.",

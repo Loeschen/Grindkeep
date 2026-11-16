@@ -35,7 +35,11 @@ local Web = GrindkeepWebExport
 local passed, failed = 0, 0
 local out = io.stdout
 
+-- GK_NUR=<Text>: nur Tests, deren Name den Text enthaelt (z. B. fuer den
+-- langen Selbstangriff mit GK_ANGRIFF_LAEUFE)
+local only = os.getenv("GK_NUR")
 local function test(name, fn)
+    if only and not name:find(only, 1, true) then return end
     local ok, err = pcall(fn)
     if ok then
         passed = passed + 1
@@ -1553,7 +1557,8 @@ test("8 voll belegte Faecher: Export vollstaendig, Dauer, Zeitlimit je Fach", fu
         while not WindowCode() and Stub.clock - t0 < 120 do Stub.Advance(0.1) end
         local dt = Stub.clock - t0
         durations[#durations + 1] = string.format("%.1f s bei %.1f s je Antwort", dt, lat)
-        if lat == 0.2 then truthy(dt < 15, "8 volle Faecher bei 0,2 s unter 15 s: " .. dt) end
+        -- feste Wartezeit vor dem letzten Abgleich (MISS_BUDGET ab der letzten Abfrage)
+        if lat == 0.2 then truthy(dt < 17 + Scanner.MISS_BUDGET, "8 volle Faecher bei 0,2 s: " .. dt) end
         local code = WindowCode()
         truthy(code, "Code bei " .. lat)
         truthy(printedHas(T("WEB_FRESH_OK")), "frisch, kein Zeitlimit bei " .. lat)
@@ -1561,7 +1566,7 @@ test("8 voll belegte Faecher: Export vollstaendig, Dauer, Zeitlimit je Fach", fu
         truthy(dt < Scanner.RefreshLimit(17), "unter dem Gesamtlimit")
         truthy(printedHas(string.format(T("REFRESH_START"), 8)), "Startmeldung mit 8 Faechern")
         if lat > 0 then
-            truthy(printedHas(string.format(T("REFRESH_PROGRESS"), string.format(T("PROGRESS_LOG"), 1, 8)))
+            truthy(printedHas(string.format(T("REFRESH_PROGRESS"), string.format(T("PROGRESS_LOG"), 1, 1, 8)))
                 or printedHas(string.format(T("REFRESH_PROGRESS"), "")), "Fortschritt im Chat")
             local progress = 0
             for _, l in ipairs(Stub.printed) do if l:find(Head("REFRESH_PROGRESS"), 1, true) then progress = progress + 1 end end
@@ -1697,7 +1702,9 @@ test("Alte gespeicherte Daten ohne Plaetze: kein Fehler, keine F/P-Zeilen", func
     eq(rows[#rows][1], "E", "E zuletzt")
     -- halb alte Daten (Felder vorhanden, aber leer oder kaputt) ebenso
     inv.tabCount, inv.tabRead, inv.slots = 2, {}, {}
-    eq(#prow(rowsOf(decodeCode(Web.BuildCode("alles"))), "F"), 0, "ohne gelesenes Fach keine F-Zeilen")
+    local F0 = prow(rowsOf(decodeCode(Web.BuildCode("alles"))), "F")
+    eq(#F0, 2, "ohne gelesenes Fach: je gekauftem Fach eine F-Zeile")
+    eq(F0[1][4] .. F0[2][4], "00", "beide sichtbar=0")
     inv.tabCount, inv.tabRead, inv.slots = "x", { true }, { "kaputt" }
     truthy(pcall(Web.BuildCode, "alles"), "kaputte Werte ohne Fehler")
     inv.tabCount, inv.tabNamesAll, inv.tabRead, inv.slots = 1, {}, { true }, { { [5] = "kaputt", [6] = { 2770 } } }
@@ -1773,7 +1780,7 @@ test("Eine verlorene Antwort (Inhalt oder Log von Fach 2): Wiederholung, am Ende
             -- Wiederholung; beim Inhalt dazu das Log von Fach 2 (sein Inhalt kam
             -- erst nach dem Absenden der Log-Abfrage, siehe ChangedSinceLog)
             eq(#Stub.queries, kind == "tab" and 19 or 18, kind .. ": 17 Abfragen, eine Wiederholung")
-            truthy(dt < 9.9 + Scanner.MISS_BUDGET + 2, kind .. ": Dauer " .. dt)
+            truthy(dt < 9.9 + 3 * Scanner.MISS_BUDGET + 3, kind .. ": Dauer " .. dt)
             local rows = rowsOf(decodeCode(WindowCode()))
             for t = 1, 8 do
                 eq(prow(rows, "F")[t][4], "1", kind .. ": Fach " .. t .. " sichtbar")
@@ -1895,28 +1902,48 @@ test("Langsamer Server (2,1 bis 6 s): Bestand nach dem Besuch und nach einer Ein
     Server()
 end)
 
-test("Bank in der Log-Phase geschlossen: Faecher mit gelesenem Inhalt bleiben sichtbar", function()
+test("Bank in der Log-Phase geschlossen: nach dem Abgleich sichtbar, davor ehrlich sichtbar=0", function()
+    -- Abgleich (a) laeuft MISS_BUDGET nach der letzten Inhalts-Abfrage (neben
+    -- den Logs). Bank zu danach: Faecher sichtbar; davor: sichtbar=0, genannt.
     WithTabs(8, 5, function()
-        Server({ lat = 0.2, cache = true })
-        OpenBank()
-        Server({ lat = 0.2, cache = true })
-        ServerChangesAllTabs(8, 700)
-        HideWindow()
-        Stub.printed = {}
-        Stub.ResetQueries()
-        SlashCmdList.GRINDKEEP("webseite alles")
-        while qcount("log") < 2 do Stub.Advance(0.1) end -- Inhalt aller Faecher gelesen, Logs laufen
-        CloseBank()
-        Stub.Advance(0.1)
-        local note = printedLine(Head("WEB_FRESH_CLOSED")) or ""
-        local miss = missingOf(note)
-        local rows = rowsOf(decodeCode(WindowCode()))
-        for t = 1, 8 do
-            eq(prow(rows, "F")[t][4], "1", "Fach " .. t .. " sichtbar")
-            truthy(hasRow(rows, "P", tostring(t), "1", "4306", tostring(700 + t)), "neuer Platz in Fach " .. t)
-            eq(miss[string.format(T("REFRESH_PART_TABITEMS"), t)], nil, "Inhalt von Fach " .. t .. " nicht genannt")
+        for _, case in ipairs({ { lat = 1.0, after = true }, { lat = 0.2, after = false } }) do
+            Server({ lat = case.lat, cache = true })
+            OpenBank()
+            Server({ lat = case.lat, cache = true })
+            ServerChangesAllTabs(8, case.after and 700 or 720)
+            local base = case.after and 700 or 720
+            HideWindow()
+            Stub.printed = {}
+            Stub.ResetQueries()
+            SlashCmdList.GRINDKEEP("webseite alles")
+            while qcount("log") < 1 do Stub.Advance(0.1) end -- Inhalt aller Faecher abgefragt
+            local lastTab = 0
+            for _, q in ipairs(Stub.queries) do if q.kind == "tab" then lastTab = math.max(lastTab, q.at) end end
+            if case.after then
+                while Stub.clock < lastTab + Scanner.MISS_BUDGET + 0.5 do Stub.Advance(0.1) end
+                truthy(not WindowCode(), "Logs laufen noch")
+            end
+            CloseBank()
+            Stub.Advance(0.1)
+            local note = printedLine(Head("WEB_FRESH_CLOSED")) or ""
+            local miss = missingOf(note)
+            local rows = rowsOf(decodeCode(WindowCode()))
+            for t = 1, 8 do
+                if case.after then
+                    eq(prow(rows, "F")[t][4], "1", "Fach " .. t .. " sichtbar")
+                    truthy(hasRow(rows, "P", tostring(t), "1", "4306", tostring(base + t)), "neuer Platz in Fach " .. t)
+                    eq(miss[string.format(T("REFRESH_PART_TABITEMS"), t)], nil, "Inhalt von Fach " .. t .. " nicht genannt")
+                else
+                    eq(prow(rows, "F")[t][4], "0", "vor dem Abgleich: Fach " .. t .. " sichtbar=0")
+                    truthy(miss[string.format(T("REFRESH_PART_TAB"), t)] or miss[string.format(T("REFRESH_PART_TABITEMS"), t)],
+                        "vor dem Abgleich: Fach " .. t .. " genannt: " .. note)
+                end
+            end
+            truthy(miss[string.format(T("REFRESH_PART_TABLOG"), 8)] or miss[string.format(T("REFRESH_PART_TAB"), 8)], "Log von Fach 8 genannt: " .. note)
+            CloseBank()
+            Server()
+            Stub.Advance(Scanner.FRESH_REUSE_SECONDS + 1)
         end
-        truthy(miss[string.format(T("REFRESH_PART_TABLOG"), 8)], "Log von Fach 8 genannt: " .. note)
     end)
 end)
 
@@ -2211,11 +2238,7 @@ test("Fremdes Inhalts-Ereignis waehrend der Inhalts-Abfrage: nie alte Plaetze al
                                     "Fach " .. t .. " im Hinweis genannt: " .. label)
                             end
                         end
-                        -- Bank erst in der Log-Phase zu (nach dem Abgleich): Faecher bleiben sichtbar
-                        if schluss == "log" and stoer == "none" then
-                            for t = 1, n do eq(prow(rows, "F")[t][4], "1", "Log-Phase, Fach " .. t .. ": " .. label) end
-                            visibleAfterLog = visibleAfterLog + 1
-                        end
+                        if schluss == "log" and stoer == "none" then visibleAfterLog = visibleAfterLog + 1 end
                         CloseBank()
                         Stub.bank.slots[1][60] = nil
                         Server()
@@ -2250,8 +2273,9 @@ test("Nicht frisch gemeldetes Fach bleibt bei geschlossener Bank ohne Plaetze, b
         for _, r in ipairs(prow(rows, "P")) do truthy(r[2] ~= "2", "keine alten Plaetze in Fach 2") end
         eq(prow(rows, "F")[1][4], "1", "Fach 1 sichtbar")
         local note = printedLine(Head("WEB_STORED_AGE")) or ""
-        truthy(note:find(string.format(T("WEB_STORED_STALE"), "2"), 1, true), "Hinweis nennt Fach 2: " .. note)
-        truthy(note:find(string.format(T("WEB_STORED_AGE"), T("WEB_AGE_MINUTE")), 1, true), "Alter des aeltesten Fachinhalts: " .. note)
+        truthy(note:find(string.format(T("WEB_STORED_STALE"), string.format(T("REFRESH_PART_TAB"), 2)), 1, true), "Hinweis nennt Fach 2: " .. note)
+        -- Alter des aeltesten Inhalts im Code: der Bestand von Fach 2 stammt vom Oeffnen (31 Minuten)
+        truthy(note:find(string.format(T("WEB_STORED_AGE"), string.format(T("WEB_AGE_MINUTES"), 31)), 1, true), "Alter des aeltesten Fachinhalts: " .. note)
         -- wieder frisch gelesen: Plaetze zurueck, auch bei geschlossener Bank
         Server({ lat = 0.2, cache = true })
         OpenBank()
@@ -2319,6 +2343,338 @@ test("Zweiter Export nach einem am Gesamtlimit beendeten Export liest neu ein", 
     Stub.Advance(1)
 end)
 
+-- ------------------------------------------------------------
+-- Selbstangriff (nach dem Zufallsangriff der Nachpruefung, pruef81/sweep.lua):
+-- 1 bis 8 Faecher, Antwortzeiten bis 6 s (fest oder je Abfrage schwankend),
+-- verlorene Antworten (dann Wiederholungsrunde), fremde Inhalts- und
+-- Log-Ereignisse, Klicks im Spiel auf Fach und Log, eigene Einzahlungen
+-- (Gegenstand und Gold), doppelte Ereignisse, ein "boeser" Client mit
+-- Zusatz-Ereignis je Abfrage, Bank zu zu jedem Zeitpunkt.
+-- Gezaehlt wird:
+--   INHALT-ALT  sichtbar=1, aber nicht der neue Inhalt (oder eine eigene
+--               Einzahlung fehlt auf ihrem Platz)
+--   T-FEHLT     ein Vorgang fehlt in T, ohne dass sein Log im Hinweis steht
+--   FRISCH-0    Hinweis "frisch", aber ein Fach sichtbar=0
+-- Getrennt gezaehlt wird der in Kauf genommene Restfall: zu einer Abfrage
+-- kam die echte Antwort NIE, und in ihrem Zeitraum (7 s) kam ein fremdes
+-- Ereignis derselben Art. Ohne diesen Restfall muessen alle Zaehler 0 sein.
+-- Laeufe: GK_ANGRIFF_LAEUFE (Standard 150 je Profil), Startwert fest.
+-- ------------------------------------------------------------
+local function Angriff(runs, seed)
+    -- Eigener Zufall (fest, unabhaengig von math.random): Park-Miller
+    -- (16807 mod 2^31-1) mit gemischtem Startwert und Vorlauf; die frueher
+    -- verwendete Folge lieferte bei verschiedenen Startwerten dieselben Faelle.
+    local M = 2147483647
+    local state = (seed * 7919 + 104729) % M
+    if state == 0 then state = 1 end
+    local function step() state = (state * 16807) % M end
+    for _ = 1, 25 + seed % 97 do step() end
+    local function rnd()
+        step()
+        return (state - 1) / (M - 1)
+    end
+    local function pick(t) return t[math.floor(rnd() * #t) + 1] end
+    local count = { runs = 0, alt = 0, tfehlt = 0, frisch0 = 0, rest = 0, restRuns = 0, ok = 0, combos = 0 }
+    local combos = {}
+    local samples = {}
+    local unique = 50000 + seed % 1000 * 50
+    for run = 1, runs do
+        count.runs = count.runs + 1
+        local n = pick({ 1, 2, 4, 8 })
+        local L = pick({ 0.2, 0.5, 1.0, 2.5, 4.0, 6.0 })
+        local fluct = rnd() < 0.5
+        local pDrop = rnd() < 0.3 and 0.15 or 0
+        local client = pick({ "normal", "normal", "normal", "dup", "evil" })
+        local dupAfter = pick({ 0.05, 0.4, 1.2 })
+        local combo = table.concat({ n, L, tostring(fluct), pDrop, client, dupAfter }, "/")
+        if not combos[combo] then combos[combo] = true; count.combos = count.combos + 1 end
+        local saved = { tabs = Stub.bank.tabs, slots = Stub.bank.slots, logs = Stub.bank.logs, money = Stub.bank.money }
+        Stub.bank.tabs, Stub.bank.slots, Stub.bank.logs = {}, {}, {}
+        Stub.bank.money = { { type = "deposit", name = "Krutolo Zitterhand", amount = 100, hours = 3 } }
+        for t = 1, n do
+            Stub.bank.tabs[t] = { name = "Fach " .. t, viewable = true }
+            Stub.bank.slots[t] = { [2] = { id = 2770, count = 3 }, [3] = { id = 2589, count = 4 } }
+            Stub.bank.slots[t][1] = { id = 2589, count = 9 }
+            Stub.bank.logs[t] = { { type = "deposit", name = "Krutolo Zitterhand", id = 2770, count = 3, hours = 2 } }
+        end
+        -- Oeffnen mit schnellem Server, dann der Angriffs-Server
+        Server({ lat = 0.2, cache = true })
+        OpenBank()
+        Server({ lat = 0.2, cache = true })
+        local atkOpen = true
+        local events = {}  -- { kind, at, real, q }
+        local addonQ = {}
+        local function fire(kind, real, q)
+            if not atkOpen then return end
+            events[#events + 1] = { kind = kind, at = Stub.clock, real = real, q = q }
+            Stub.Fire(kind == "BAG" and "GUILDBANKBAGSLOTS_CHANGED" or "GUILDBANKLOG_UPDATE")
+        end
+        local function query(kind, tab, user)
+            local q = { kind = kind, tab = tab, at = Stub.clock, user = user }
+            table.insert(Stub.queries, q)
+            if not user then addonQ[#addonQ + 1] = q end
+            local ek = kind == "tab" and "BAG" or "LOG"
+            if client == "evil" then table.insert(Stub.timers, { due = Stub.clock, fn = function() fire("BAG", false) end }) end
+            if not user and rnd() < pDrop then q.dropped = true return end
+            local lat = fluct and (0.1 + rnd() * (L - 0.1)) or L
+            table.insert(Stub.timers, { due = Stub.clock + lat, fn = function()
+                if not atkOpen then return end
+                if kind == "tab" then Stub.cache.slots[tab] = {}
+                    for k, v in pairs(Stub.bank.slots[tab]) do Stub.cache.slots[tab][k] = v end
+                elseif tab == MAX_GUILDBANK_TABS + 1 then Stub.cache.money = {}
+                    for k, v in ipairs(Stub.bank.money) do Stub.cache.money[k] = v end
+                else Stub.cache.logs[tab] = {}
+                    for k, v in ipairs(Stub.bank.logs[tab]) do Stub.cache.logs[tab][k] = v end end
+                fire(ek, not user, q)
+            end })
+            if client == "dup" then
+                table.insert(Stub.timers, { due = Stub.clock + lat + dupAfter, fn = function() fire(ek, false) end })
+            end
+        end
+        QueryGuildBankTab = function(t) query("tab", t, false) end
+        QueryGuildBankLog = function(t) query("log", t, false) end
+        -- andere Spieler aendern jedes Fach und das Geld-Log (Client weiss nichts)
+        unique = unique + 20
+        local base = unique
+        local expected = {}
+        for t = 1, n do
+            Stub.bank.slots[t][1] = { id = 4306, count = base + t }
+            table.insert(Stub.bank.logs[t], { type = "deposit", name = "Krutolo Zitterhand", id = 4306, count = base + t, hours = 0 })
+            expected[#expected + 1] = { kind = "item", tab = t, id = 4306, count = base + t }
+        end
+        table.insert(Stub.bank.money, { type = "deposit", name = "Anna Meier-Schulz", amount = base, hours = 0 })
+        expected[#expected + 1] = { kind = "gold", amount = base }
+        -- Stoerungen
+        local span = (2 * n + 1) * (L + 0.5) + 8
+        local plan = {}
+        for _ = 1, math.floor(rnd() * 4) do
+            plan[#plan + 1] = { at = rnd() * span, what = pick({ "bag", "log", "usertab", "userlog", "depitem", "depgold" }),
+                tab = math.floor(rnd() * n) + 1 }
+        end
+        local closeAt = rnd() < 0.5 and rnd() * span or nil
+        HideWindow()
+        Stub.printed = {}
+        Stub.ResetQueries()
+        local t0 = Stub.clock
+        SlashCmdList.GRINDKEEP("webseite alles")
+        local closed, nDep = false, 0
+        while not WindowCode() and Stub.clock - t0 < 400 do
+            Stub.Advance(0.1)
+            local now = Stub.clock - t0
+            for _, e in ipairs(plan) do
+                if not e.done and now >= e.at and not closed and not WindowCode() then
+                    e.done = true
+                    if e.what == "bag" then fire("BAG", false)
+                    elseif e.what == "log" then fire("LOG", false)
+                    elseif e.what == "usertab" then query("tab", e.tab, true)
+                    elseif e.what == "userlog" then query("log", e.tab, true)
+                    elseif e.what == "depitem" then
+                        nDep = nDep + 1
+                        local slot = 40 + nDep
+                        local cnt = base + 10 + nDep
+                        table.insert(Stub.bank.logs[e.tab], { type = "deposit", name = Stub.playerName, id = 2840, count = cnt, hours = 0 })
+                        Stub.bank.slots[e.tab][slot] = { id = 2840, count = cnt }
+                        Stub.cache.slots[e.tab][slot] = { id = 2840, count = cnt }
+                        expected[#expected + 1] = { kind = "item", tab = e.tab, id = 2840, count = cnt, slot = slot }
+                        events[#events + 1] = { kind = "BAG", at = Stub.clock, real = false }
+                        Stub.Fire("GUILDBANKBAGSLOTS_CHANGED")
+                    else
+                        nDep = nDep + 1
+                        local amount = base + 10 + nDep
+                        table.insert(Stub.bank.money, { type = "deposit", name = Stub.playerName, amount = amount, hours = 0 })
+                        Stub.bank.balance = Stub.bank.balance + amount
+                        expected[#expected + 1] = { kind = "gold", amount = amount }
+                        Stub.Fire("GUILDBANK_UPDATE_MONEY")
+                    end
+                end
+            end
+            if closeAt and not closed and now >= closeAt and not WindowCode() then
+                closed = true
+                atkOpen = false
+                CloseBank()
+            end
+        end
+        local code = WindowCode()
+        local bad = {}
+        if not code then
+            bad[#bad + 1] = "KEIN-CODE"
+        else
+            local rows = rowsOf(decodeCode(code))
+            local note = freshNote() or ""
+            local miss = missingOf(note)
+            local frischOk = printedHas(T("WEB_FRESH_OK"))
+            for t = 1, n do
+                local f = prow(rows, "F")[t]
+                if f and f[4] == "1" then
+                    if not hasRow(rows, "P", tostring(t), "1", "4306", tostring(base + t)) then bad[#bad + 1] = "INHALT-ALT" .. t end
+                    for _, e in ipairs(expected) do
+                        if e.slot and e.tab == t and not hasRow(rows, "P", tostring(t), tostring(e.slot), "2840", tostring(e.count)) then
+                            bad[#bad + 1] = "INHALT-ALT-EINZ" .. t
+                        end
+                    end
+                elseif frischOk then
+                    bad[#bad + 1] = "FRISCH-0-" .. t
+                end
+            end
+            for _, e in ipairs(expected) do
+                local found = false
+                for _, r in ipairs(rows) do
+                    if r[1] == "T" and e.kind == "item" and r[4] == "item" and r[8] == tostring(e.id) and r[9] == tostring(e.count) then found = true end
+                    if r[1] == "T" and e.kind == "gold" and r[4] == "gold" and r[10] == tostring(e.amount) then found = true end
+                end
+                if not found then
+                    local named = e.kind == "gold" and miss[T("REFRESH_PART_MONEYLOG")]
+                        or miss[string.format(T("REFRESH_PART_TABLOG"), e.tab or 0)] or miss[string.format(T("REFRESH_PART_TAB"), e.tab or 0)]
+                    if not named then bad[#bad + 1] = "T-FEHLT" end
+                end
+            end
+        end
+        -- Restfall (eng): eine Abfrage bekam innerhalb der Grenze keine Antwort,
+        -- UND in genau dieser Zeit - waehrend das Addon auf SIE wartete, also
+        -- bis zur naechsten eigenen Abfrage, hoechstens MISS_BUDGET - kam ein
+        -- Ereignis derselben Art. Da sie keine eigene Antwort bekam, ist jedes
+        -- solche Ereignis fremd fuer sie (ein Klick, eine Einzahlung, ein Doppel
+        -- oder die Antwort einer anderen Abfrage), und das Addon hat es als
+        -- ihre Antwort genommen.
+        local rest = false
+        for i, q in ipairs(addonQ) do
+            if q.dropped then
+                local ek = q.kind == "tab" and "BAG" or "LOG"
+                local wEnd = q.at + Scanner.MISS_BUDGET
+                if addonQ[i + 1] then wEnd = math.min(wEnd, addonQ[i + 1].at) end
+                for _, e in ipairs(events) do
+                    if e.kind == ek and e.at >= q.at and e.at < wEnd then rest = true end
+                end
+            end
+        end
+        if os.getenv("GK_ANGRIFF_DBG") and tonumber(os.getenv("GK_ANGRIFF_DBG")) == run then
+            for _, q in ipairs(Stub.queries) do
+                io.stderr:write(string.format("  q %.2f %s %s%s%s\n", q.at - t0, q.kind, tostring(q.tab), q.user and " Nutzer" or "", q.dropped and " VERLOREN" or ""))
+            end
+            for _, e in ipairs(events) do io.stderr:write(string.format("  e %.2f %s %s\n", e.at - t0, e.kind, e.real and "echt" or "fremd")) end
+            for _, l in ipairs(Stub.printed) do io.stderr:write("  " .. l .. "\n") end
+            io.stderr:write(string.format("  Code nach %.2f s, Abweichung: %s, Restfall: %s; Plan:", Stub.clock - t0, table.concat(bad, " "), tostring(rest)))
+            for _, e in ipairs(plan) do io.stderr:write(string.format(" %s%d@%.2f", e.what, e.tab, e.at)) end
+            io.stderr:write("\n")
+        end
+        if rest then count.restRuns = count.restRuns + 1 end
+        if #bad > 0 then
+            if rest then
+                count.rest = count.rest + 1
+            else
+                for _, b in ipairs(bad) do
+                    if b:find("^INHALT") then count.alt = count.alt + 1
+                    elseif b == "T-FEHLT" then count.tfehlt = count.tfehlt + 1
+                    else count.frisch0 = count.frisch0 + 1 end
+                end
+                if #samples < 8 then
+                    samples[#samples + 1] = string.format("Lauf %d: %d Faecher, %.1f s%s, Verlust %.2f, %s, zu=%s: %s",
+                        run, n, L, fluct and " schwankend" or "", pDrop, client, tostring(closeAt), table.concat(bad, " "))
+                end
+            end
+        else
+            count.ok = count.ok + 1
+        end
+        atkOpen = false
+        CloseBank()
+        Server()
+        Stub.now = Stub.now + 60
+        Stub.Advance(Scanner.FRESH_REUSE_SECONDS + 1)
+        Stub.bank.tabs, Stub.bank.slots, Stub.bank.logs, Stub.bank.money = saved.tabs, saved.slots, saved.logs, saved.money
+    end
+    return count, samples
+end
+
+test("Einzahlung waehrend des Nachlesens, Bank gleich zu: das betroffene Log wird genannt", function()
+    -- Einzahlung in Fach 1 vor dem letzten Abgleich -> Nachlesen von Log 1.
+    -- Waehrend dieses Nachlesens eine Einzahlung in Fach 2, 0,1 s spaeter Bank
+    -- zu: Log 2 war schon abgeglichen, gilt danach aber nicht mehr als frisch.
+    Server({ lat = 1.0, cache = true })
+    OpenBank()
+    HideWindow()
+    Stub.printed = {}
+    Stub.ResetQueries()
+    SlashCmdList.GRINDKEEP("webseite alles")
+    while #Stub.queries < fullScanQueries() do Stub.Advance(0.1) end
+    Stub.Advance(1.5) -- Geld-Log beantwortet, Warten vor dem letzten Abgleich
+    DepositItem(1, 62, 2840, 11)
+    local n = #Stub.queries
+    local guard = 0
+    while #Stub.queries == n and guard < 300 do Stub.Advance(0.1); guard = guard + 1 end
+    eq(Stub.queries[#Stub.queries].kind .. Stub.queries[#Stub.queries].tab, "log1", "Nachlesen von Log 1")
+    DepositItem(2, 63, 2840, 12)
+    Stub.Advance(0.1)
+    CloseBank()
+    Stub.Advance(0.1)
+    local rows = rowsOf(decodeCode(WindowCode()))
+    local miss = missingOf(freshNote())
+    local t2 = false
+    for _, r in ipairs(rows) do if r[1] == "T" and r[8] == "2840" and r[9] == "12" then t2 = true end end
+    truthy(t2 or miss[string.format(T("REFRESH_PART_TABLOG"), 2)] or miss[string.format(T("REFRESH_PART_TAB"), 2)],
+        "Einzahlung in Fach 2 im Code oder Log von Fach 2 genannt: " .. tostring(freshNote()))
+    Stub.bank.slots[1][62], Stub.bank.slots[2][63] = nil, nil
+    Server()
+    Stub.Advance(Scanner.FRESH_REUSE_SECONDS + 1)
+end)
+
+test("Muster 2 und 3: Client mit Zusatz-Ereignis je Abfrage, langsamer Server nach schnellem Oeffnen", function()
+    -- Ursache beider Muster: Das Oeffnen lief schnell (0,2 s), der Export
+    -- langsam (4 bis 6 s). Das Zusatz-Ereignis jeder Abfrage galt sofort als
+    -- Antwort; mit der "laengsten beobachteten Antwortzeit" (0,2 s) glich das
+    -- Addon ab, bevor die echten Antworten da waren. Mit der festen Grenze
+    -- (MISS_BUDGET ab der letzten Abfrage) nie.
+    for _, c in ipairs({ { lat = 4.0, close = 11.2 }, { lat = 6.0, close = 2.5 }, { lat = 6.0 }, { lat = 4.0 } }) do
+        local label = c.lat .. " s, Bank zu " .. tostring(c.close)
+        Stub.bank.tabs = { { name = "Erze", viewable = true } }
+        Server({ lat = 0.2, cache = true })
+        OpenBank()
+        Server({ lat = c.lat, cache = true })
+        local plainTab, plainLog = QueryGuildBankTab, QueryGuildBankLog
+        local function evil(fn) return function(t)
+            fn(t)
+            table.insert(Stub.timers, { due = Stub.clock, fn = function() Stub.Fire("GUILDBANKBAGSLOTS_CHANGED") end })
+        end end
+        QueryGuildBankTab, QueryGuildBankLog = evil(plainTab), evil(plainLog)
+        local amount = 9100 + math.floor(c.lat * 10) + (c.close and 1 or 0)
+        Stub.bank.slots[1][1] = { id = 4306, count = amount % 100 + 1 }
+        table.insert(Stub.bank.money, { type = "deposit", name = "Anna Meier-Schulz", amount = amount, hours = 0 })
+        TrimLogs()
+        HideWindow()
+        Stub.printed = {}
+        local t0 = Stub.clock
+        SlashCmdList.GRINDKEEP("webseite alles")
+        while not WindowCode() and Stub.clock - t0 < 200 do
+            Stub.Advance(0.1)
+            if c.close and Stub.clock - t0 >= c.close and not WindowCode() then CloseBank() end
+        end
+        QueryGuildBankTab, QueryGuildBankLog = plainTab, plainLog
+        local rows = rowsOf(decodeCode(WindowCode()))
+        local miss = missingOf(freshNote())
+        local f = prow(rows, "F")[1]
+        truthy(f[4] == "0" or hasRow(rows, "P", "1", "1", "4306", tostring(amount % 100 + 1)), "nie alter Inhalt sichtbar, " .. label)
+        if f[4] == "0" then truthy(miss[string.format(T("REFRESH_PART_TABITEMS"), 1)] or miss[string.format(T("REFRESH_PART_TAB"), 1)], "Fach genannt, " .. label) end
+        local gold = false
+        for _, r in ipairs(rows) do if r[1] == "T" and r[4] == "gold" and r[10] == tostring(amount) then gold = true end end
+        truthy(gold or miss[T("REFRESH_PART_MONEYLOG")], "Gold im Code oder Geld-Log genannt, " .. label .. ": " .. tostring(freshNote()))
+        if not c.close then truthy(gold and printedHas(T("WEB_FRESH_OK")), "Bank offen: frisch und vollstaendig, " .. label) end
+        CloseBank()
+        Stub.bank.slots[1][1] = { id = 2770, count = 20 }
+        Server()
+        Stub.Advance(Scanner.FRESH_REUSE_SECONDS + 1)
+    end
+    Stub.bank.tabs = { { name = "Erze", viewable = true }, { name = "Stoffe", viewable = true } }
+end)
+
+test("Selbstangriff: nie alter Inhalt als frisch, nie ein fehlender Vorgang ohne Hinweis", function()
+    local runs = tonumber(os.getenv("GK_ANGRIFF_LAEUFE") or "") or 150
+    local seed = tonumber(os.getenv("GK_ANGRIFF_START") or "") or (forever and 4711 or 815)
+    local c, samples = Angriff(runs, seed)
+    out:write(("[%s] Selbstangriff: %d Laeufe (Start %d, %d verschiedene Kombinationen), INHALT-ALT %d, T-FEHLT %d, FRISCH-0 %d; Restfall-Laeufe %d (davon mit Abweichung %d), ohne Abweichung %d\n")
+        :format(profile, c.runs, seed, c.combos, c.alt, c.tfehlt, c.frisch0, c.restRuns, c.rest, c.ok))
+    for _, s in ipairs(samples) do out:write("    " .. s .. "\n") end
+    eq(c.alt + c.tfehlt + c.frisch0, 0, "Abweichungen ausser dem Restfall")
+end)
+
 test("Chat-Ausgaben der neuen Ablaeufe enthalten kein loses |", function()
     -- Alle bisher gesammelten Ausgaben dieses Teils plus Hilfe und Fehlerfaelle
     SlashCmdList.GRINDKEEP("?")
@@ -2333,7 +2689,7 @@ test("Chat-Ausgaben der neuen Ablaeufe enthalten kein loses |", function()
         CORE_PROBE_SLOT = 1, CORE_PROBE_VIEW = 1, CORE_PROBE_LATE = 1, CORE_PROBE_NONE = 1,
         CORE_PROBE_WAIT = 1, CORE_PROBE_WAIT_TIMEOUT = 1, CORE_PROBE_RUNNING = 1, CORE_NO_ANSWER = 1,
         REFRESH_PART_TABSLOTS = 1, PROGRESS_RETRY = 1, WEB_FRESH_TIMEOUT = 1, REFRESH_START_ONE = 1,
-        PROGRESS_RECONCILE = 1, WEB_STORED_STALE = 1 }) do
+        WEB_STORED_STALE = 1 }) do
         truthy(T(key) ~= key and not T(key):find("|", 1, true), "Text " .. key)
     end
 end)

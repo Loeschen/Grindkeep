@@ -61,9 +61,8 @@ local SETTLE_SECONDS = 0.3   -- nach einer Antwort so lange Ruhe abwarten, erst 
 local MAX_MISSES = 2         -- so viele Abfragen in Folge ohne Antwort: Einlesen abbrechen
 local MISS_BUDGET = TIMEOUT_SECONDS + LATE_WINDOW    -- Zeitbedarf einer Abfrage ohne Antwort
 local STEP_BUDGET = MISS_BUDGET + SETTLE_SECONDS     -- Zeitbedarf einer Abfrage hoechstens (auch Antwort im Nachfenster)
-local FINAL_QUIET_MAX = 2.0  -- Ruhezeit vor einem Abgleich hoechstens
 local REFRESH_BASE = 2.5     -- Webseiten-Export: Gesamtlimit = REFRESH_BASE + RECONCILE_BUDGET + Abfragen x STEP_BUDGET
-local RECONCILE_BUDGET = 2 * FINAL_QUIET_MAX -- zwei Abgleiche (nach dem Inhalt und am Ende)
+local RECONCILE_BUDGET = STEP_BUDGET -- Warten vor dem letzten Abgleich (Grenze ab der letzten Abfrage, siehe QuietReady)
 local DEBOUNCE_SECONDS = 1.5 -- Nachlesen so lange nach dem LETZTEN Ein-/Auszahlungs-Ereignis
 local FRESH_REUSE_SECONDS = 10 -- so lange gilt ein frisches Einlesen fuer einen weiteren Export
 local LATE_FORGET_SECONDS = 10 -- so lange wird die Antwort einer Abfrage ausserhalb eines Laufs erwartet
@@ -827,7 +826,6 @@ end
 --                     das fuer alle Faecher auf (es nennt kein Fach).
 --   staleClock[tab] = Zeit, zu der ein Export dieses Fach als nicht frisch
 --                     gemeldet hat (dazu inventory.tabStale im Speicherstand)
---   maxLat          = laengste beobachtete Antwortzeit in diesem Besuch
 local visit
 -- [Art] = { Zeitpunkte }: erwartete Antworten auf Abfragen AUSSERHALB eines
 -- Laufs (Namen nachlesen, siehe RetryNames); sie zaehlen nicht fuer eine
@@ -835,7 +833,8 @@ local visit
 local lateOwed
 local function ResetVisit()
     visit = { cacheValid = {}, stepRead = {}, lost = {}, sigAtLog = {}, answeredAt = {}, storedAt = {},
-              incomplete = {}, confirmedAt = {}, staleClock = {}, maxLat = 0, lastMoney = CurrentMoney() }
+              incomplete = {}, confirmedAt = {}, logConfirmedAt = {}, answeredWall = {}, staleClock = {},
+              lastMoney = CurrentMoney() }
     lateOwed = { BAG = {}, LOG = {} }
 end
 ResetVisit()
@@ -989,7 +988,9 @@ local function SnapshotFromMemory(atRunEnd, force, confirm)
             for _, t in ipairs(fromMemory) do
                 if not visit.incomplete[t] then
                     visit.confirmedAt[t] = now
-                    inv.tabAt[t] = DB.Now()
+                    -- Alter des Inhalts: seit der letzten Antwort des Servers
+                    -- fuer dieses Fach (nicht seit dem Speichern)
+                    if visit.answeredWall[t] then inv.tabAt[t] = visit.answeredWall[t] end
                     -- wieder frisch gelesen (nach der Meldung "nicht frisch"):
                     -- das Fach zeigt wieder Plaetze, auch bei geschlossener Bank
                     local at = visit.answeredAt["inv:" .. t]
@@ -1090,24 +1091,25 @@ local progressListeners = {}
 local function ProgressText()
     local r = run
     if not r then return nil end
-    if r.state == "reconcile" then return L["PROGRESS_RECONCILE"] end
     if r.state == "final" or not r.step then return L["PROGRESS_FINAL"] end
     local step = r.step
-    if step.retry then
-        -- Wiederholungsrunde: das Teil beim Namen nennen ("Inhalt von Fach 2")
+    if step.retry or step.followup then
+        -- Wiederholungsrunde und Nachlesen: das Teil beim Namen nennen
+        -- ("Wiederholung: Inhalt von Fach 2", "Nachlesen: Log von Fach 1")
         local part = step.kind == "tab" and string.format(L["REFRESH_PART_TABITEMS"], step.tab)
             or step.kind == "log" and string.format(L["REFRESH_PART_TABLOG"], step.tab) or L["REFRESH_PART_MONEYLOG"]
-        return string.format(L["PROGRESS_RETRY"], part)
+        return string.format(L[step.retry and "PROGRESS_RETRY" or "PROGRESS_FOLLOWUP"], part)
     end
     if step.kind == "money" then return L["PROGRESS_MONEYLOG"] end
+    -- echte Fachnummer, dazu die Stelle unter den einsehbaren Faechern
     local n, i = 0, 0
     for idx, s in ipairs(r.steps) do
-        if s.kind == step.kind and not s.retry then
+        if s.kind == step.kind and not s.retry and not s.followup then
             n = n + 1
             if idx <= r.pos then i = n end
         end
     end
-    return string.format(step.kind == "tab" and L["PROGRESS_ITEMS"] or L["PROGRESS_LOG"], i, n)
+    return string.format(step.kind == "tab" and L["PROGRESS_ITEMS"] or L["PROGRESS_LOG"], step.tab, i, n)
 end
 
 local function Progress()
@@ -1131,18 +1133,34 @@ local function OwnRefresh(r)
     return r.forRefresh ~= nil and r.forRefresh == refresh
 end
 
--- Ruhezeit vor einem Abgleich: wie vor dem letzten Abgleich
-local function QuietFor(r)
-    return math.min(FINAL_QUIET_MAX, SETTLE_SECONDS + math.max(r.maxLat, visit.maxLat or 0))
+
+-- ============================================================
+-- DIE eine Bedingung fuer jeden Abgleich (seit der Nachpruefung von 1.5.0).
+-- Ein Abgleich liest den Client-Speicher und macht damit "frisch" - fuer den
+-- Inhalt (kind "BAG") wie fuer die Logs (kind "LOG", auch Geld-Log). Er
+-- darf erst laufen, wenn
+--  (i)  seit dem letzten Ereignis dieser Art SETTLE_SECONDS Ruhe war, UND
+--  (ii) seit dem Absenden der LETZTEN Abfrage dieser Art in diesem Lauf
+--       (auch Wiederholungsrunde und Nachlesen) MISS_BUDGET vergangen ist -
+--       genau die Grenze, nach der eine Antwort als "nie gekommen" gilt
+--       (Tick: Zustand "late" endet bei sentAt + MISS_BUDGET). Jede Antwort,
+--       die das Addon ueberhaupt als Antwort gelten liesse, ist dann da -
+--       auch wenn vorher ein fremdes Ereignis (Einzahlung, Klick im Spiel,
+--       Doppel) als Antwort galt. Die Wartezeit zaehlt ab der letzten Abfrage
+--       einer Art, nicht je Abfrage: sie ueberlappt sich mit den uebrigen.
+-- Gilt fuer Abgleich (a) nach dem Inhalt (laeuft neben den Logs), das
+-- erneute Abgleichen nach einem Inhalts-Ereignis und den letzten Abgleich
+-- (Inhalt und Logs). Nicht erkennbar bleibt nur: eine Abfrage bekommt
+-- innerhalb der Grenze keine Antwort, und in genau dieser Zeit kommt ein
+-- fremdes Ereignis derselben Art.
+-- ============================================================
+local function QuietReady(r, kind, now)
+    if now < (r.lastEvt[kind] or -math.huge) + SETTLE_SECONDS then return false end
+    return now >= (r.lastSent[kind] or -math.huge) + MISS_BUDGET
 end
 
--- Darf jetzt abgeglichen werden? Seit dem letzten Inhalts-Ereignis (oder der
--- letzten Inhalts-Antwort) ist die Ruhezeit vorbei, und die letzte
--- Inhalts-Abfrage ist so lange her, wie ihre Antwort laengstens brauchte.
 local function ReconcileReady(r, now)
-    if now < (r.lastContentAt or -math.huge) + QuietFor(r) then return false end
-    local lat = math.max(r.maxLat, visit.maxLat or 0)
-    return now >= (r.lastTabSentAt or -math.huge) + lat + SETTLE_SECONDS
+    return QuietReady(r, "BAG", now)
 end
 
 -- Abgleich: Inhalt aus dem Client-Speicher lesen und speichern; erst so gilt
@@ -1158,7 +1176,7 @@ end
 -- forRefresh (der Export, zu dem der Lauf gehoert)
 local function StartRun(steps, opts)
     local r = { steps = steps, pos = 1, purpose = opts.purpose, quiet = opts.quiet, forRefresh = opts.forRefresh,
-        startedAt = Clock(), timedOut = {}, fresh = {}, misses = 0, newEntries = 0, maxLat = 0, hadItems = false,
+        startedAt = Clock(), timedOut = {}, fresh = {}, misses = 0, lastEvt = {}, lastSent = {}, newEntries = 0, hadItems = false,
         logTabs = {}, hadMoney = false }
     for _, s in ipairs(steps) do
         if s.kind == "tab" then r.hadItems = true
@@ -1203,26 +1221,21 @@ StartStep = function()
         if added > 0 then refresh.deadline = refresh.deadline + added * STEP_BUDGET end
         step = r.steps[r.pos]
     end
-    if step and step.kind ~= "tab" and r.needReconcile then
-        -- Abgleich (a): Ende der Inhalts-Phase, vor den Logs. Erst nach der
-        -- Ruhezeit (Tick), dann geht es mit diesem Schritt weiter.
-        r.step = nil
-        r.state = "reconcile"
-        Progress()
-        return
-    end
     r.step = step
     if not step then
-        -- Ruhezeit vor dem letzten Abgleich: so lange, bis SETTLE_SECONDS plus
-        -- die laengste Antwortzeit dieses Laufs kein Ereignis mehr kam
+        -- Letzter Abgleich (Inhalt und Logs), sobald die eine Bedingung fuer
+        -- beide Arten gilt (QuietReady, im Tick)
         r.state = "final"
-        r.finalQuiet = QuietFor(r)
-        r.finalUntil = Clock() + r.finalQuiet
         Progress()
         return
     end
     r.state = "wait"
     r.sentAt = Clock()
+    -- Bedingung (ii) und: bis zur naechsten Antwort samt Abgleich gilt dieser
+    -- Teil nicht als abgeglichen
+    r.lastSent[EventKindOf(step)] = r.sentAt
+    if step.kind == "tab" then visit.confirmedAt[step.tab] = nil
+    else visit.logConfirmedAt[StepKey(step)] = nil end
     -- Stand beim Absenden merken: was sich danach aendert, steht vielleicht
     -- nicht mehr in der Antwort und wird nachgelesen (ChangedSinceLog).
     if step.kind == "log" then
@@ -1244,8 +1257,6 @@ ProcessStep = function(fresh)
     if not step then return end
     local key = StepKey(step)
     if fresh then
-        r.maxLat = math.max(r.maxLat, r.answeredAt - r.sentAt)
-        visit.maxLat = math.max(visit.maxLat or 0, r.maxLat)
         r.timedOut[key] = nil
         r.misses = 0
     else
@@ -1255,8 +1266,6 @@ ProcessStep = function(fresh)
     if step.kind == "tab" then
         -- Nach dem Inhalt kommt vor den Logs ein Abgleich (a)
         r.needReconcile = true
-        r.lastTabSentAt = r.sentAt
-        r.lastContentAt = math.max(r.lastContentAt or -math.huge, Clock())
         if fresh or r.noQuery then
             visit.cacheValid[step.tab] = true
             visit.lost[step.tab] = nil
@@ -1279,6 +1288,7 @@ ProcessStep = function(fresh)
     if fresh then
         visit.answeredAt[key] = r.answeredAt
         r.fresh[key] = true
+        if step.kind == "tab" then visit.answeredWall[step.tab] = DB.Now() end
     end
     r.noQuery = nil
     r.pos = r.pos + 1
@@ -1303,19 +1313,38 @@ FinishRun = function()
     -- gelesenen Logs noch einmal aus dem Speicher des Clients. Eine Antwort,
     -- die erst nach dem Weiterschalten kam, zaehlt so doch noch mit.
     local total, unresolved
-    if r.hadItems or next(visit.cacheValid) then
-        -- Abgleich (b): nach der Ruhezeit vor dem letzten Abgleich
-        total, unresolved = SnapshotFromMemory(true, r.hadItems, true)
+    if r.hadItems or next(visit.cacheValid) or r.forRefresh then
+        -- Abgleich (b): nach der Ruhezeit vor dem letzten Abgleich. Beim
+        -- Export immer speichern (auch ohne einsehbares Fach: F-Zeilen fuer
+        -- jedes gekaufte Fach)
+        total, unresolved = SnapshotFromMemory(true, r.hadItems or r.forRefresh ~= nil, true)
         r.recheck = nil
     end
+    -- Log-Abgleich: jedes gelesene Log noch einmal aus dem Client-Speicher
+    -- (keine Abfrage). Erst so gilt ein Log fuer den Export als frisch
+    -- (logConfirmedAt), nach derselben Bedingung wie der Inhalt.
+    -- Dazu jedes Log, das in diesem Besuch schon beantwortet war (ein Ereignis
+    -- dieses Laufs hat dessen Abgleich aufgehoben).
     local seenLog = {}
-    for _, t in ipairs(r.logTabs) do
+    local logNow = Clock()
+    local logList = {}
+    for _, t in ipairs(r.logTabs) do logList[#logList + 1] = t end
+    for _, t in ipairs((ViewableTabs())) do
+        if visit.answeredAt["log:" .. t] then logList[#logList + 1] = t end
+    end
+    for _, t in ipairs(logList) do
         if not seenLog[t] then
             seenLog[t] = true
-            r.newEntries = r.newEntries + ProcessItemTab(t, not r.timedOut["log:" .. t])
+            local ok = not r.timedOut["log:" .. t]
+            r.newEntries = r.newEntries + ProcessItemTab(t, ok)
+            if ok then visit.logConfirmedAt["log:" .. t] = logNow end
         end
     end
-    if r.hadMoney then r.newEntries = r.newEntries + ProcessMoneyLog(not r.timedOut.moneylog) end
+    if r.hadMoney or visit.answeredAt.moneylog then
+        local ok = not r.timedOut.moneylog
+        r.newEntries = r.newEntries + ProcessMoneyLog(ok)
+        if ok then visit.logConfirmedAt.moneylog = logNow end
+    end
     ReadBankMoney()
     visit.lastMoney = CurrentMoney()
 
@@ -1325,6 +1354,10 @@ FinishRun = function()
     if #changed > 0 and OwnRefresh(r) and not r.followup and not r.aborted then
         r.followup = true
         for _, s in ipairs(changed) do
+            s.followup = true
+            -- schon jetzt nicht mehr abgeglichen: geht die Bank zu, bevor das
+            -- Nachlesen dran ist, nennt der Hinweis dieses Log
+            visit.logConfirmedAt[StepKey(s)] = nil
             table.insert(r.steps, s)
             if s.kind == "log" then table.insert(r.logTabs, s.tab) else r.hadMoney = true end
         end
@@ -1409,12 +1442,29 @@ local function OnBankEvent(kind)
         return
     end
     local r = run
-    if r and kind == "BAG" then
-        -- Ein Inhalts-Ereignis nennt kein Fach: kein bisheriger Abgleich gilt
-        -- mehr als frisch; nach der Ruhezeit wird neu abgeglichen
-        r.lastContentAt = now
-        visit.confirmedAt = {}
-        if r.reconciled then r.recheck = true end
+    if r and kind ~= "MONEY" then
+        -- Ein Ereignis nennt kein Fach: kein bisheriger Abgleich dieser Art
+        -- gilt mehr als frisch (Bedingung (i) beginnt neu); beim Inhalt wird
+        -- nach der Ruhezeit erneut abgeglichen, die Logs am Ende
+        r.lastEvt[kind] = now
+        if kind == "BAG" then
+            visit.confirmedAt = {}
+            if r.reconciled then r.recheck = true end
+        else
+            visit.logConfirmedAt = {}
+        end
+    end
+    if r then
+        -- Ein-/Auszahlung (Inhalt oder Kontostand geaendert): die zugehoerigen
+        -- Logs gelten bis zum naechsten Log-Abgleich nicht als abgeglichen
+        -- (dort erkennt ChangedSinceLog, was neu anzufragen ist)
+        if kind == "BAG" then
+            for key in pairs(visit.logConfirmedAt) do
+                if key ~= "moneylog" then visit.logConfirmedAt[key] = nil end
+            end
+        elseif kind == "MONEY" then
+            visit.logConfirmedAt.moneylog = nil
+        end
     end
     if r then
         local st, step = r.state, r.step
@@ -1432,7 +1482,6 @@ local function OnBankEvent(kind)
             end
             return
         end
-        if st == "final" and kind ~= "MONEY" then r.finalUntil = now + r.finalQuiet end
         if kind ~= "MONEY" and ConsumeLate(kind, now) then return end
         if kind ~= "LOG" then pendingTrigger = true end -- Ein-/Auszahlung waehrend des Laufs: vormerken
         return
@@ -1459,7 +1508,7 @@ local function Tick(elapsed)
         if r.state == "wait" and now - r.sentAt >= TIMEOUT_SECONDS then
             -- langes Limit vorbei: noch das kurze Nachfenster abwarten
             r.state = "late"
-            r.lateUntil = now + LATE_WINDOW
+            r.lateUntil = r.sentAt + MISS_BUDGET -- dieselbe Grenze wie in QuietReady
         elseif r.state == "settle" and now >= r.settleUntil then
             ProcessStep(true)
         elseif r.state == "late" and now >= r.lateUntil then
@@ -1472,18 +1521,16 @@ local function Tick(elapsed)
                 Print(string.format(L["CORE_TIMEOUT"], label))
             end
             ProcessStep(false)
-        elseif r.state == "reconcile" and ReconcileReady(r, now) then
-            r.needReconcile = false
-            Reconcile(r)
-            StartStep()
-        elseif r.state == "final" and now >= r.finalUntil then
+        elseif r.state == "final" and QuietReady(r, "BAG", now) and QuietReady(r, "LOG", now) then
             FinishRun()
         end
-        -- Nach einem Inhalts-Ereignis hinter Abgleich (a): erneut abgleichen
-        -- (nicht waehrend eine Inhalts-Abfrage auf ihre Antwort wartet)
+        -- Abgleich (a) nach dem Inhalt (neben den Logs) und erneutes
+        -- Abgleichen nach einem Inhalts-Ereignis - nicht waehrend eine
+        -- Inhalts-Abfrage auf ihre Antwort wartet
         local rr = run
-        if rr and rr == r and rr.recheck and rr.state ~= "reconcile" and rr.state ~= "final"
+        if rr and rr == r and (rr.needReconcile or rr.recheck) and rr.state ~= "final"
             and not (rr.step and rr.step.kind == "tab") and ReconcileReady(rr, now) then
+            rr.needReconcile = false
             Reconcile(rr)
         end
     end
@@ -1592,8 +1639,10 @@ end
 -- Webseiten-Export: frisch einlesen (seit 1.5.0)
 -- ------------------------------------------------------------
 -- Was ist bei diesem Export NICHT frisch gelesen worden? Liste von Texten.
-local function MissingParts(tabs, fresh, incomplete)
+local function MissingParts(tabs, fresh, incomplete, numTabs)
     local parts = {}
+    -- Faecher gekauft, aber keines einsehbar: ehrlich sagen, nicht "frisch"
+    if #tabs == 0 and (numTabs or 0) > 0 then table.insert(parts, L["REFRESH_PART_NOTABS"]) end
     for _, t in ipairs(tabs) do
         local logOk, invOk = fresh["log:" .. t], fresh["inv:" .. t]
         if not logOk and not invOk then
@@ -1636,10 +1685,14 @@ CompleteRefresh = function(reason)
     -- muss ihn dazu ein ABGLEICH nach der Antwort gespeichert haben (nach
     -- einer Ruhezeit ohne Inhalts-Ereignis, siehe Reconcile). Das sofortige
     -- Speichern direkt nach der Antwort zaehlt nicht.
+    -- Bei den Logs ebenso: frisch erst nach dem Log-Abgleich (logConfirmedAt).
     local fresh = {}
     local function check(key)
         local at = visit.answeredAt[key]
         fresh[key] = at ~= nil and at >= rf.startedAt and not rf.stale[key]
+        if fresh[key] and key:sub(1, 4) ~= "inv:" and (visit.logConfirmedAt[key] or -1) < at then
+            fresh[key] = false
+        end
     end
     local staleTabs, incomplete = {}, {}
     for _, t in ipairs(rf.tabs) do
@@ -1671,7 +1724,7 @@ CompleteRefresh = function(reason)
     check("moneylog")
     -- Kontostand: bei offener Bank haelt der Client ihn aktuell
     if IsBankOpen() and ReadBankMoney() then fresh.money = true end
-    local result = { reason = reason, missing = MissingParts(rf.tabs, fresh, incomplete), staleTabs = staleTabs }
+    local result = { reason = reason, missing = MissingParts(rf.tabs, fresh, incomplete, rf.numTabs), staleTabs = staleTabs }
     result.complete = #result.missing == 0
     if result.complete and reason == "done" then lastFresh = { at = Clock(), result = result } end
     local waiters = rf.waiters
@@ -1743,12 +1796,14 @@ local function RefreshForExport(key, onDone)
     local steps, tabs = FullSteps(true)
     local rf = { waiters = { [key] = onDone }, order = { key }, startedAt = Clock(), tabs = tabs, stale = {},
                  starting = true }
+    rf.numTabs = select(2, ViewableTabs())
     rf.limit = RefreshLimit(#steps)
     rf.deadline = rf.startedAt + rf.limit
     refresh = rf
     debounceGen = debounceGen + 1 -- eine eingeplante Pruefung erledigt das Einlesen mit
     autoScanPending = false       -- ebenso das verzoegerte Einlesen beim Oeffnen
-    Print(#tabs == 1 and L["REFRESH_START_ONE"] or string.format(L["REFRESH_START"], #tabs))
+    Print(#tabs == 0 and L["REFRESH_START_NONE"] or #tabs == 1 and L["REFRESH_START_ONE"]
+        or string.format(L["REFRESH_START"], #tabs))
     if run or probe then
         -- Laeuft schon ein Einlesen (z. B. direkt nach dem Oeffnen), erst
         -- dessen Ende abwarten und dann nur das Fehlende anfordern.
@@ -1775,9 +1830,15 @@ local function StoredAge()
     local invAt = inv and tonumber(inv.scannedAt)
     if not logAt and not invAt then return nil end -- noch nie eingelesen
     local times = { logAt or false, invAt or false }
+    -- jedes Fach, dessen Inhalt im Code steht (mit Plaetzen oder nur im
+    -- Bestand S, auch ein Fach mit Merker "nicht frisch")
     if inv and type(inv.tabAt) == "table" and DB.GetBankLayout then
         for _, tab in ipairs(DB.GetBankLayout() or {}) do
-            if tab.visible then times[#times + 1] = tonumber(inv.tabAt[tab.tab]) or invAt or false end
+            local hasStock = tab.visible
+            for _, e in pairs(type(inv.items) == "table" and inv.items or {}) do
+                if type(e.tabs) == "table" and (tonumber(e.tabs[tab.tab]) or 0) > 0 then hasStock = true break end
+            end
+            if hasStock then times[#times + 1] = tonumber(inv.tabAt[tab.tab]) or invAt or false end
         end
     end
     for _, v in ipairs(times) do
@@ -1788,7 +1849,8 @@ local function StoredAge()
 end
 
 -- Faecher, die ein Export zuletzt als nicht frisch gemeldet hat und die
--- seitdem nicht wieder frisch gelesen wurden (sortierte Nummern)
+-- seitdem nicht wieder frisch gelesen wurden: sortiert, als Text ("Fach 2"),
+-- so dass WebExport sie nur noch mit ", " verbindet
 local function StaleTabList()
     local g = DB.GetGuildData()
     local inv = g and g.inventory
@@ -1800,6 +1862,7 @@ local function StaleTabList()
         end
     end
     table.sort(list)
+    for i, t in ipairs(list) do list[i] = string.format(L["REFRESH_PART_TAB"], t) end
     return list
 end
 
@@ -2279,7 +2342,7 @@ local function ProbeNext()
     q.bag, q.log = {}, {}
     q.sentAt = Clock()
     q.untilAt = q.sentAt + PROBE_WINDOW
-    q.lateUntil = q.sentAt + TIMEOUT_SECONDS + LATE_WINDOW
+    q.lateUntil = q.sentAt + MISS_BUDGET
     q.fired = FireStepQuery(q)
     if not q.fired then q.untilAt = q.sentAt end
 end

@@ -1009,7 +1009,10 @@ function Database.GetBankLayout()
         end
         table.insert(list, entry)
     end
-    if not anyRead then return nil end
+    -- Ohne gelesenes Fach trotzdem je gekauftem Fach eine Zeile (sichtbar=0),
+    -- sofern die Daten schon aus 1.5.0 stammen (tabCount gesetzt); nil nur
+    -- fuer Daten ohne Faecher-Angaben (1.4.2) oder ohne gekauftes Fach
+    if not anyRead and n == 0 then return nil end
     return list
 end
 
