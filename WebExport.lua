@@ -349,6 +349,8 @@ function WebExport.StatusNote(result)
     end
     if result.complete then return L["WEB_FRESH_OK"] end
     local parts = table.concat(result.missing or {}, ", ")
+    -- Nur Faecher ohne Einsicht (nicht einsehbar, dazugekommen, nicht gemeldet)
+    if result.onlyTabs then return string.format(L["WEB_FRESH_TABS"], parts) end
     if result.reason == "closed" then return string.format(L["WEB_FRESH_CLOSED"], parts) end
     if result.reason == "failed" then return string.format(L["WEB_FRESH_FAILED"], parts) end
     return string.format(L["WEB_FRESH_TIMEOUT"], parts)

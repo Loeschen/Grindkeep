@@ -1078,7 +1078,7 @@ end
 local function missingOf(note)
     local set = {}
     if not note then return set end
-    for _, key in ipairs({ "WEB_FRESH_TIMEOUT", "WEB_FRESH_CLOSED", "WEB_FRESH_FAILED" }) do
+    for _, key in ipairs({ "WEB_FRESH_TIMEOUT", "WEB_FRESH_CLOSED", "WEB_FRESH_FAILED", "WEB_FRESH_TABS" }) do
         local head = Head(key)
         local i = note:find(head, 1, true)
         if i then
@@ -1089,7 +1089,7 @@ local function missingOf(note)
     return set
 end
 local function freshNote()
-    for _, key in ipairs({ "WEB_FRESH_TIMEOUT", "WEB_FRESH_CLOSED", "WEB_FRESH_FAILED" }) do
+    for _, key in ipairs({ "WEB_FRESH_TIMEOUT", "WEB_FRESH_CLOSED", "WEB_FRESH_FAILED", "WEB_FRESH_TABS" }) do
         local l = printedLine(Head(key))
         if l then return l end
     end
@@ -2391,7 +2391,8 @@ local function Angriff(runs, seed)
     local unique = 50000 + seed % 1000 * 50
     for run = 1, runs do
         count.runs = count.runs + 1
-        local scen = pick({ "basis", "basis", "basis", "basis", "grenze", "einzahlzu", "paar", "kauf" })
+        local scen = pick({ "basis", "basis", "basis", "basis", "grenze", "einzahlzu", "paar", "kauf",
+            "versteckt", "versteckt", "sichtzwischen", "null" })
         count.scen[scen] = (count.scen[scen] or 0) + 1
         local n = scen == "grenze" and pick({ 1, 2 }) or pick({ 1, 2, 4, 8 })
         local L = scen == "grenze" and (6.0 + rnd() * 1.5) or pick({ 0.2, 0.5, 1.0, 2.5, 4.0, 6.0 })
@@ -2518,6 +2519,25 @@ local function Angriff(runs, seed)
                 closeAfter = 0.02 + rnd() * 1.18 }
         elseif scen == "kauf" then
             plan[1] = { at = rnd() * span, what = "kauf", deposit = rnd() < 0.7 }
+        elseif scen == "versteckt" then
+            -- Fach waehrend des Exports nicht einsehbar, oft mit vorheriger
+            -- Ein- oder Auszahlung in dieses Fach
+            local tab = math.floor(rnd() * n) + 1
+            local at = rnd() * span
+            if rnd() < 0.7 then
+                plan[#plan + 1] = { at = math.max(0, at - 0.2 - rnd() * 3), what = pick({ "depitem", "outitem" }), tab = tab }
+            end
+            plan[#plan + 1] = { at = at, what = "hide", tab = tab }
+        elseif scen == "null" then
+            -- das Spiel meldet kurz 0 gekaufte Faecher
+            local at = rnd() < 0.3 and 0 or rnd() * span
+            plan[#plan + 1] = { at = at, what = "null", dur = 0.5 + rnd() * 6 }
+        end
+        local realNum = GetNumGuildBankTabs
+        local nullUntil = nil
+        GetNumGuildBankTabs = function()
+            if nullUntil and Stub.clock < nullUntil then return 0 end
+            return realNum()
         end
         local closeAt = (scen == "basis" or scen == "grenze") and rnd() < 0.5 and rnd() * span or nil
         local closed = false
@@ -2548,6 +2568,10 @@ local function Angriff(runs, seed)
                             Stub.Fire("GUILDBANKBAGSLOTS_CHANGED")
                         elseif e.what == "depgold" then depGold(false, false)
                         elseif e.what == "goldstill" then depGold(false, true)
+                        elseif e.what == "hide" then
+                            Stub.bank.tabs[e.tab].viewable = false
+                        elseif e.what == "null" then
+                            nullUntil = Stub.clock + e.dur
                         elseif e.what == "kauf" then
                             local k = #Stub.bank.tabs + 1
                             Stub.bank.tabs[k] = { name = "Neu " .. k, viewable = true }
@@ -2568,6 +2592,16 @@ local function Angriff(runs, seed)
             return t0
         end
         local t0 = runExport()
+        if scen == "sichtzwischen" and WindowCode() and not closed then
+            -- zwischen zwei Exporten wird ein Fach nicht einsehbar (ohne Ereignis)
+            local tab = math.floor(rnd() * n) + 1
+            Stub.Advance(0.5 + rnd() * 2)
+            if rnd() < 0.5 then depItem(tab); Stub.Advance(0.2 + rnd()) end
+            Stub.bank.tabs[tab].viewable = false
+            Stub.Advance(0.2 + rnd() * 3)
+            events, addonQ = {}, {}
+            t0 = runExport()
+        end
         if scen == "paar" and WindowCode() and not closed then
             -- Ein- und Auszahlung, die sich aufheben, dann ein zweiter Export
             local tab = math.floor(rnd() * n) + 1
@@ -2586,10 +2620,14 @@ local function Angriff(runs, seed)
             local rows = rowsOf(decodeCode(code))
             local note = freshNote() or ""
             local miss = missingOf(note)
-            local frischOk = printedHas(T("WEB_FRESH_OK"))
+            -- "frisch" auch in den Texten der Wiederverwendung
+            local frischOk = printedHas(T("WEB_FRESH_OK")) or printedHas(Head("WEB_FRESH_RECENT"))
+                or printedHas(T("WEB_FRESH_RECENT_ONE")) or printedHas(T("WEB_FRESH_RECENT_NOW"))
             for _, f in ipairs(prow(rows, "F")) do
                 local t = tonumber(f[2])
-                if f[4] == "1" then
+                if f[4] == "1" and Stub.bank.tabs[t] and Stub.bank.tabs[t].viewable == false then
+                    bad[#bad + 1] = "INHALT-VERSTECKT-SICHTBAR" .. t
+                elseif f[4] == "1" then
                     if t <= n and not hasRow(rows, "P", tostring(t), "1", "4306", tostring(base + t)) then bad[#bad + 1] = "INHALT-ALT" .. t end
                     for _, e in ipairs(expected) do
                         if e.slot and e.tab == t and not hasRow(rows, "P", tostring(t), tostring(e.slot), "2840", tostring(e.count)) then
@@ -2610,6 +2648,7 @@ local function Angriff(runs, seed)
                     local named = e.kind == "gold" and miss[T("REFRESH_PART_MONEYLOG")]
                         or miss[string.format(T("REFRESH_PART_TABLOG"), e.tab or 0)] or miss[string.format(T("REFRESH_PART_TAB"), e.tab or 0)]
                         or miss[string.format(T("REFRESH_PART_TABNEW"), e.tab or 0)]
+                        or miss[string.format(T("REFRESH_PART_TABHIDDEN"), e.tab or 0)]
                     if not named then bad[#bad + 1] = "T-FEHLT" end
                 end
             end
@@ -2667,6 +2706,7 @@ local function Angriff(runs, seed)
             count.ok = count.ok + 1
         end
         atkOpen = false
+        GetNumGuildBankTabs = realNum
         CloseBank()
         Server()
         Stub.now = Stub.now + 60
@@ -2983,6 +3023,112 @@ test("Muster 2 und 3: Client mit Zusatz-Ereignis je Abfrage, langsamer Server na
     Stub.bank.tabs = { { name = "Erze", viewable = true }, { name = "Stoffe", viewable = true } }
 end)
 
+test("Fach wird waehrend des Exports nicht einsehbar: genannt, sichtbar=0, Log nicht frisch", function()
+    -- Nachbau pruef90/versteckt.lua: Einzahlung in Fach 2 nach dessen Log-
+    -- Abfrage, kurz danach wird Fach 2 nicht einsehbar (ohne Ereignis)
+    for _, c in ipairs({ { lat = 2.5, dep = 12, hide = 13 }, { lat = 0.3, dep = 8.0, hide = 8.5 }, { lat = 2.5, hide = 13 } }) do
+        WithTabs(2, 3, function()
+            local label = c.lat .. " s, versteckt nach " .. c.hide .. " s"
+            Server({ lat = c.lat, cache = true })
+            OpenBank()
+            Server({ lat = c.lat, cache = true })
+            HideWindow()
+            Stub.printed = {}
+            local t0 = Stub.clock
+            SlashCmdList.GRINDKEEP("webseite alles")
+            local depDone, hidDone = false, false
+            while not WindowCode() and Stub.clock - t0 < 120 do
+                Stub.Advance(0.05, 0.05)
+                if c.dep and not depDone and Stub.clock - t0 >= c.dep then depDone = true; DepositItem(2, 50, 4306, 777) end
+                if not hidDone and Stub.clock - t0 >= c.hide then hidDone = true; Stub.bank.tabs[2].viewable = false end
+            end
+            local rows = rowsOf(decodeCode(WindowCode()))
+            local miss = missingOf(freshNote())
+            eq(printedCount(T("WEB_FRESH_OK")), 0, "nicht 'frisch', " .. label)
+            truthy(miss[string.format(T("REFRESH_PART_TABHIDDEN"), 2)], "Fach 2 genannt, " .. label .. ": " .. tostring(freshNote()))
+            eq(prow(rows, "F")[2][4] .. prow(rows, "F")[2][5], "00", "Fach 2 sichtbar=0, " .. label)
+            Stub.bank.tabs[2].viewable = true
+        end)
+    end
+end)
+
+test("Wiederverwendung innerhalb von 10 s nur bei gleichen einsehbaren Faechern", function()
+    WithTabs(2, 3, function()
+        Server({ lat = 0.2, cache = true })
+        OpenBank()
+        HideWindow()
+        Stub.printed = {}
+        SlashCmdList.GRINDKEEP("webseite alles")
+        UntilCode()
+        truthy(printedHas(T("WEB_FRESH_OK")), "erster Export frisch")
+        Stub.Advance(2)
+        Stub.bank.tabs[1].viewable = false -- ohne Ereignis
+        HideWindow()
+        Stub.printed = {}
+        Stub.ResetQueries()
+        SlashCmdList.GRINDKEEP("webseite alles")
+        truthy(#Stub.queries > 0, "neu eingelesen statt wiederverwendet")
+        UntilCode()
+        eq(printedHas(Head("WEB_FRESH_RECENT")), false, "kein 'vor n Sekunden'")
+        truthy(missingOf(freshNote())[string.format(T("REFRESH_PART_TABHIDDEN"), 1)], "Fach 1 genannt")
+        eq(prow(rowsOf(decodeCode(WindowCode())), "F")[1][4], "0", "Fach 1 sichtbar=0")
+        Stub.bank.tabs[1].viewable = true
+    end)
+end)
+
+test("Export direkt nach dem Oeffnen: Fortschritt 'warte auf das Einlesen beim Oeffnen'", function()
+    Server({ lat = 0.2, cache = true })
+    Stub.ResetQueries()
+    Stub.printed = {}
+    Stub.Fire("GUILDBANKFRAME_OPENED")
+    Stub.Advance(0.7) -- Einlesen beim Oeffnen laeuft
+    truthy(Scanner.IsBusy(), "Einlesen beim Oeffnen laeuft")
+    HideWindow()
+    SlashCmdList.GRINDKEEP("webseite alles")
+    eq(Scanner.ProgressText(), T("PROGRESS_WAITOPEN"), "Fenster: warte auf das Einlesen beim Oeffnen")
+    local sawWait, finalWhileWaiting = false, false
+    local t0 = Stub.clock
+    while not WindowCode() and Stub.clock - t0 < 60 do
+        Stub.Advance(0.1)
+        if Scanner.ProgressText() == T("PROGRESS_WAITOPEN") then
+            sawWait = true
+            if printedHas(string.format(T("REFRESH_PROGRESS"), T("PROGRESS_FINAL"))) then finalWhileWaiting = true end
+        end
+    end
+    truthy(sawWait, "Wartezeit gesehen")
+    eq(finalWhileWaiting, false, "kein 'letzter Abgleich' waehrend des Wartens")
+    truthy(printedHas(string.format(T("REFRESH_PROGRESS"), T("PROGRESS_WAITOPEN"))), "Chat: warte auf das Einlesen beim Oeffnen")
+    CloseBank()
+    Stub.Advance(1)
+end)
+
+test("Hinweis nur zu nicht einsehbaren Faechern: ruhiger eigener Satz, gemischt der Achtung-Satz", function()
+    WithTabs(2, 3, function()
+        Stub.bank.tabs[2].viewable = false
+        Server({ lat = 0.2, cache = true })
+        OpenBank()
+        HideWindow()
+        Stub.printed = {}
+        SlashCmdList.GRINDKEEP("webseite alles")
+        UntilCode()
+        local note = printedLine(Head("WEB_FRESH_TABS"))
+        truthy(note and note:find(string.format(T("REFRESH_PART_TABHIDDEN"), 2), 1, true), "eigener Satz nennt Fach 2: " .. tostring(note))
+        eq(printedHas(Head("WEB_FRESH_TIMEOUT")), false, "nicht der Achtung-Satz")
+        CloseBank()
+        -- gemischt: zusaetzlich bleibt die Antwort fuer das Log von Fach 1 aus
+        Server({ lat = 0.2, cache = true })
+        OpenBank()
+        Server({ lat = 0.2, cache = true, drop = function(q) return q.kind == "log" and q.tab == 1 end })
+        HideWindow()
+        Stub.printed = {}
+        SlashCmdList.GRINDKEEP("webseite alles")
+        UntilCode()
+        truthy(printedHas(Head("WEB_FRESH_TIMEOUT")), "gemischt: Achtung-Satz")
+        eq(printedHas(Head("WEB_FRESH_TABS")), false, "gemischt: nicht der ruhige Satz")
+        Stub.bank.tabs[2].viewable = true
+    end)
+end)
+
 test("Chat-Ausgaben der neuen Ablaeufe enthalten kein loses |", function()
     -- Alle bisher gesammelten Ausgaben dieses Teils plus Hilfe und Fehlerfaelle
     SlashCmdList.GRINDKEEP("?")
@@ -2997,7 +3143,7 @@ test("Chat-Ausgaben der neuen Ablaeufe enthalten kein loses |", function()
         CORE_PROBE_SLOT = 1, CORE_PROBE_VIEW = 1, CORE_PROBE_LATE = 1, CORE_PROBE_NONE = 1,
         CORE_PROBE_WAIT = 1, CORE_PROBE_WAIT_TIMEOUT = 1, CORE_PROBE_RUNNING = 1, CORE_NO_ANSWER = 1,
         REFRESH_PART_TABSLOTS = 1, PROGRESS_RETRY = 1, WEB_FRESH_TIMEOUT = 1, REFRESH_START_ONE = 1,
-        WEB_STORED_STALE = 1 }) do
+        WEB_STORED_STALE = 1, WEB_FRESH_TABS = 1, PROGRESS_WAITOPEN = 1, PROGRESS_WAITRUN = 1 }) do
         truthy(T(key) ~= key and not T(key):find("|", 1, true), "Text " .. key)
     end
 end)

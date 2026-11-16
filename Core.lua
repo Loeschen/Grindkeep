@@ -1100,6 +1100,11 @@ end
 local progressListeners = {}
 local function ProgressText()
     local r = run
+    -- Der Export wartet noch auf ein anderes Einlesen: nicht dessen
+    -- Fortschritt zeigen, sondern dass gewartet wird
+    if refresh and refresh.waiting then
+        return (r and r.purpose == "open") and L["PROGRESS_WAITOPEN"] or L["PROGRESS_WAITRUN"]
+    end
     if not r then return nil end
     if r.state == "final" or not r.step then return L["PROGRESS_FINAL"] end
     local step = r.step
@@ -1345,10 +1350,14 @@ FinishRun = function()
     for _, t in ipairs((ViewableTabs())) do
         if visit.answeredAt["log:" .. t] then logList[#logList + 1] = t end
     end
+    -- Nur Faecher, die jetzt einsehbar sind: das Log eines Fachs, das nicht
+    -- mehr einsehbar ist, gilt nicht als abgeglichen
+    local viewNow = {}
+    for _, t in ipairs((ViewableTabs())) do viewNow[t] = true end
     for _, t in ipairs(logList) do
         if not seenLog[t] then
             seenLog[t] = true
-            local ok = not r.timedOut["log:" .. t]
+            local ok = not r.timedOut["log:" .. t] and viewNow[t] == true
             r.newEntries = r.newEntries + ProcessItemTab(t, ok)
             if ok then visit.logConfirmedAt["log:" .. t] = logNow end
         end
@@ -1553,7 +1562,7 @@ local function Tick(elapsed)
     end
     -- Fortschritt auch waehrend einer Abfrage und in der Wartezeit vor dem
     -- letzten Abgleich (im Chat hoechstens alle PROGRESS_SECONDS)
-    if refresh and run then Progress() end
+    if refresh and (run or refresh.waiting) then Progress() end
     if refresh and refresh.deadline and now >= refresh.deadline then
         CompleteRefresh("timeout")
     end
@@ -1670,13 +1679,15 @@ local function MissingParts(tabs, fresh, incomplete, numTabs, hidden, new)
     for _, t in ipairs(tabs) do inRun[t] = true end
     local maxTab = numTabs or 0
     for _, t in ipairs(tabs) do if t > maxTab then maxTab = t end end
+    local other = 0 -- Teile, die nicht nur die Einsicht in Faecher betreffen
     for t = 1, maxTab do
         local logOk, invOk = fresh["log:" .. t], fresh["inv:" .. t]
-        if not inRun[t] then
+        if hidden and hidden[t] then
+            -- am Ende des Exports nicht einsehbar (auch wenn beim Start einsehbar)
+            table.insert(parts, string.format(L["REFRESH_PART_TABHIDDEN"], t))
+        elseif not inRun[t] then
             if new and new[t] then
                 table.insert(parts, string.format(L["REFRESH_PART_TABNEW"], t))
-            elseif hidden and hidden[t] then
-                table.insert(parts, string.format(L["REFRESH_PART_TABHIDDEN"], t))
             end
         elseif not logOk and not invOk then
             table.insert(parts, string.format(L["REFRESH_PART_TAB"], t))
@@ -1690,7 +1701,14 @@ local function MissingParts(tabs, fresh, incomplete, numTabs, hidden, new)
     end
     if not fresh.moneylog then table.insert(parts, L["REFRESH_PART_MONEYLOG"]) end
     if not fresh.money then table.insert(parts, L["REFRESH_PART_MONEY"]) end
-    return parts
+    -- Alles, was nicht hidden/new/kein Fach ist, zaehlt als "anderer" Teil
+    local tabOnly = 0
+    if (numTabs or 0) == 0 then tabOnly = tabOnly + 1 end
+    for t = 1, maxTab do
+        if (hidden and hidden[t]) or (not inRun[t] and new and new[t]) then tabOnly = tabOnly + 1 end
+    end
+    other = #parts - tabOnly
+    return parts, other == 0
 end
 
 CompleteRefresh = function(reason)
@@ -1725,6 +1743,18 @@ CompleteRefresh = function(reason)
     if okChanged then
         for _, s in ipairs(changedNow) do rf.stale[StepKey(s)] = true end
     end
+    -- Massgeblich ist die Einsehbarkeit AM ENDE des Exports (bei offener
+    -- Bank): ein Fach, das jetzt nicht einsehbar ist, ist nicht frisch,
+    -- auch wenn es beim Start einsehbar war.
+    local nowTabs, nowNum = rf.tabs, rf.numTabs or 0
+    if IsBankOpen() then nowTabs, nowNum = ViewableTabs() end
+    local isNow, wasStart, hidden, new = {}, {}, {}, {}
+    for _, t in ipairs(nowTabs) do isNow[t] = true end
+    for _, t in ipairs(rf.tabs) do wasStart[t] = true end
+    for t = 1, math.max(nowNum, #rf.tabs > 0 and rf.tabs[#rf.tabs] or 0) do
+        if not isNow[t] and (t <= nowNum or wasStart[t]) then hidden[t] = true end
+        if isNow[t] and not wasStart[t] then new[t] = true end
+    end
     -- Bei den Logs ebenso: frisch erst nach dem Log-Abgleich (logConfirmedAt).
     local fresh = {}
     local function check(key)
@@ -1737,6 +1767,7 @@ CompleteRefresh = function(reason)
     local staleTabs, incomplete = {}, {}
     for _, t in ipairs(rf.tabs) do
         check("inv:" .. t); check("log:" .. t)
+        if hidden[t] then fresh["inv:" .. t], fresh["log:" .. t] = false, false end
         if fresh["inv:" .. t] then
             if visit.incomplete[t] then
                 -- Ein belegter Platz ohne ItemID (auch beim letzten Abgleich
@@ -1773,21 +1804,16 @@ CompleteRefresh = function(reason)
     check("moneylog")
     -- Kontostand: bei offener Bank haelt der Client ihn aktuell
     if IsBankOpen() and ReadBankMoney() then fresh.money = true end
-    -- Einsehbare und gekaufte Faecher jetzt (bei offener Bank) mit dem Start
-    -- vergleichen: nicht einsehbare und neu dazugekommene Faecher nennen
-    local nowTabs, nowNum = rf.tabs, rf.numTabs or 0
-    if IsBankOpen() then nowTabs, nowNum = ViewableTabs() end
-    local isNow, wasStart, hidden, new = {}, {}, {}, {}
-    for _, t in ipairs(nowTabs) do isNow[t] = true end
-    for _, t in ipairs(rf.tabs) do wasStart[t] = true end
-    for t = 1, nowNum do
-        if not isNow[t] and not wasStart[t] then hidden[t] = true end
-        if isNow[t] and not wasStart[t] then new[t] = true end
-    end
-    local result = { reason = reason, missing = MissingParts(rf.tabs, fresh, incomplete, nowNum, hidden, new),
-                     staleTabs = staleTabs }
+    local missing, onlyTabs = MissingParts(rf.tabs, fresh, incomplete, nowNum, hidden, new)
+    local result = { reason = reason, missing = missing, staleTabs = staleTabs }
     result.complete = #result.missing == 0
-    if result.complete and reason == "done" then lastFresh = { at = Clock(), result = result } end
+    -- Fehlt nur die Einsicht in Faecher (keine ausgebliebene Antwort, Bank
+    -- nicht vorher zu): eigener, ruhiger Hinweis (WebExport.StatusNote)
+    result.onlyTabs = not result.complete and onlyTabs and reason == "done"
+    if result.complete and reason == "done" then
+        local viewNow, numView = ViewableTabs()
+        lastFresh = { at = Clock(), result = result, tabs = table.concat(viewNow, ","), numTabs = numView }
+    end
     local waiters = rf.waiters
     local function notify()
         for _, key in ipairs(rf.order) do
@@ -1848,8 +1874,11 @@ local function RefreshForExport(key, onDone)
         refresh.waiters[key] = onDone
         return "running"
     end
+    -- Wiederverwendung nur, wenn auch die einsehbaren Faecher und die Fachzahl
+    -- noch dieselben sind
+    local viewNow, numView = ViewableTabs()
     if lastFresh and not run and not probe and Clock() - lastFresh.at < FRESH_REUSE_SECONDS
-        and #ChangedSinceLog() == 0 then
+        and #ChangedSinceLog() == 0 and lastFresh.tabs == table.concat(viewNow, ",") and lastFresh.numTabs == numView then
         local res = { reason = "recent", missing = {}, complete = true,
                       age = math.floor(Clock() - lastFresh.at + 0.5) }
         return "recent", res

@@ -626,6 +626,8 @@ local STRINGS = {
     PROGRESS_ITEMS = { enUS = "contents of tab %d (%d of %d)", deDE = "Inhalt Fach %d (%d von %d)" },
     PROGRESS_LOG = { enUS = "log of tab %d (%d of %d)", deDE = "Log Fach %d (%d von %d)" },
     PROGRESS_FOLLOWUP = { enUS = "re-reading: %s", deDE = "Nachlesen: %s" },
+    PROGRESS_WAITOPEN = { enUS = "waiting for the read when the bank was opened", deDE = "warte auf das Einlesen beim Öffnen" },
+    PROGRESS_WAITRUN = { enUS = "waiting for the current read", deDE = "warte auf das laufende Einlesen" },
     PROGRESS_MONEYLOG = { enUS = "money log", deDE = "Geld-Log" },
     PROGRESS_RETRY = { enUS = "retry: %s", deDE = "Wiederholung: %s" },
     PROGRESS_FINAL = { enUS = "final check, please keep the bank open", deDE = "letzter Abgleich, die Bank bitte noch offen lassen" },
@@ -653,13 +655,17 @@ local STRINGS = {
         deDE = "Plätze von Fach %d (ein Gegenstand war noch nicht geladen)",
     },
     REFRESH_PART_TABHIDDEN = { enUS = "tab %d (not viewable)", deDE = "Fach %d (nicht einsehbar)" },
-    REFRESH_PART_TABNEW = { enUS = "tab %d (added during the export)", deDE = "Fach %d (während des Exports dazugekommen)" },
+    REFRESH_PART_TABNEW = { enUS = "tab %d (added or became viewable during the export)", deDE = "Fach %d (während des Exports dazugekommen oder einsehbar geworden)" },
     REFRESH_PART_NOBANK = { enUS = "tabs (the game reports none yet)", deDE = "Fächer (das Spiel meldet noch keine)" },
     REFRESH_PART_MONEYLOG = { enUS = "money log", deDE = "Geld-Log" },
     REFRESH_PART_MONEY = { enUS = "balance", deDE = "Kontostand" },
     WEB_FRESH_OK = {
         enUS = "Freshly read from the open guild bank.",
         deDE = "Frisch aus der geöffneten Gildenbank gelesen.",
+    },
+    WEB_FRESH_TABS = {
+        enUS = "Note: not all tabs could be viewed: %s. For them the code contains no slots and the last saved stock, if there was one.",
+        deDE = "Hinweis: Nicht alle Fächer konnten eingesehen werden: %s. Für sie enthält der Code keine Plätze und den zuletzt gespeicherten Bestand, falls es einen gab.",
     },
     WEB_FRESH_TIMEOUT = {
         enUS = "Attention: not everything could be read freshly (no answer in time or incomplete data). Not freshly read: %s. For these the code contains the last saved data.",
