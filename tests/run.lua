@@ -27,6 +27,23 @@ Stub.RunTimers()
 
 local DB = GrindkeepDatabase
 local Comm = GrindkeepComm
+
+-- 1.5.1: Bei jedem Speichern des Bestands durch 1.5.x muessen die Plaetze
+-- jedes gelesenen Fachs zum Bestand passen (Grundlage der Pruefung fuer
+-- Daten aus 1.5.0, Database.LayoutMatchesItems). Gezaehlt ueber alle Tests.
+local layoutChecks, layoutMismatch = 0, {}
+do
+    local orig = DB.SetInventorySnapshot
+    DB.SetInventorySnapshot = function(...)
+        local r = orig(...)
+        local inv = DB.GetInventory()
+        if r and inv and type(inv.tabRead) == "table" and type(inv.slots) == "table" then
+            layoutChecks = layoutChecks + 1
+            if not DB.LayoutMatchesItems(inv) then layoutMismatch[#layoutMismatch + 1] = layoutChecks end
+        end
+        return r
+    end
+end
 local Web = GrindkeepWebExport
 
 -- ------------------------------------------------------------
@@ -249,6 +266,201 @@ test("Umstieg 1.4.1 -> 1.4.2: gekuerzte Twink-Namen werden wieder voll", functio
     g.alts = {}
 end)
 
+-- ------------------------------------------------------------
+-- 1.5.1: Twink-Zuordnungen mit Kurznamen aus 1.4.1 nachholen, sobald die
+-- Gildenliste Daten hat (Fund der Pruefung: beim Laden ist sie meist leer)
+-- ------------------------------------------------------------
+local fullRoster = Stub.roster
+local function WithRoster(extra)
+    local r = {}
+    for _, e in ipairs(fullRoster) do r[#r + 1] = e end
+    for _, n in ipairs(extra or {}) do r[#r + 1] = { name = rosterName(n), rank = 5 } end
+    return r
+end
+-- Gildenlisten-Ereignis wie im Spiel, dann die Entprellung ablaufen lassen
+local function RosterEvent(times)
+    for _ = 1, times or 1 do Stub.Fire("GUILD_ROSTER_UPDATE") end
+    Stub.Advance(3)
+end
+-- Neue "Sitzung": Daten laden wie beim Einloggen (ADDON_LOADED), Hinweis
+-- wieder frei
+local function LoadSession(alts, schema)
+    local g = DB.GetGuildData()
+    g.alts = alts
+    GrindkeepDB.schemaVersion = schema
+    DB.altState.hinted = false
+    Stub.printed = {}
+    DB.OnLoad()
+    return g
+end
+local function Printed(key)
+    local head = GrindkeepLocale[key]:match("^(.-)%%s") or GrindkeepLocale[key]
+    for _, line in ipairs(Stub.printed) do
+        local at = line:find(head, 1, true)
+        if at then return line:sub(at + #head) end
+    end
+    return nil
+end
+local function AltsText(g)
+    local keys = {}
+    for k, v in pairs(g.alts) do keys[#keys + 1] = k .. "=" .. v end
+    table.sort(keys)
+    return table.concat(keys, ";")
+end
+
+test("1.5.1: Daten aus 1.4.1 (Schema 5), Gildenliste beim Laden leer, danach geliefert", function()
+    Stub.roster = {}
+    local g = LoadSession({ ["Kleinkrut"] = "Krutolo" }, 5)
+    eq(GrindkeepDB.schemaVersion, 6, "Schema")
+    eq(DB.GetMain("Kleinkrut Zitterhand"), "Kleinkrut Zitterhand", "vor der Gildenliste noch ohne Main")
+    RosterEvent() -- Gildenliste noch leer: nichts
+    eq(g.alts["Kleinkrut"] ~= nil, true, "Kurzname wartet")
+    Stub.roster = WithRoster({ "Kleinkrut Zitterhand" })
+    RosterEvent()
+    eq(DB.GetMain("Kleinkrut Zitterhand"), "Krutolo Zitterhand", "Zuordnung wirkt")
+    eq(g.alts["Kleinkrut"], nil, "Kurzname entfernt")
+    eq(Printed("CORE_ALTS_AMBIGUOUS"), nil, "kein Hinweis: nichts offen")
+    eq(Printed("CORE_ALTS_UNMATCHED"), nil, "kein Hinweis: nichts offen")
+    eq(DB.ShortAltsOpen(), false, "danach nichts mehr offen")
+    g.alts = {}
+end)
+
+test("1.5.1: Daten, die 1.5.0 schon umgestellt hat (Schema 6, Kurzname steht noch)", function()
+    Stub.roster = {}
+    local g = LoadSession({ ["Kleinkrut"] = "Krutolo Zitterhand" }, 6)
+    eq(g.alts["Kleinkrut"], "Krutolo Zitterhand", "Laden allein aendert nichts")
+    Stub.roster = WithRoster({ "Kleinkrut Zitterhand" })
+    RosterEvent()
+    eq(DB.GetMain("Kleinkrut Zitterhand"), "Krutolo Zitterhand", "Zuordnung wirkt")
+    eq(AltsText(g), "Kleinkrut Zitterhand=Krutolo Zitterhand", "nur noch voller Name")
+    g.alts = {}
+end)
+
+test("1.5.1: 1.4.1-Schluessel mit Bindestrich-Nachnamen (Anna-Schulz)", function()
+    Stub.roster = WithRoster()
+    local g = LoadSession({ ["Anna-Schulz"] = "Krutolo" }, 6)
+    RosterEvent()
+    eq(AltsText(g), "Anna Meier-Schulz=Krutolo Zitterhand", "Anna-Schulz ist Anna Meier-Schulz")
+    eq(DB.GetMain("Anna Meier-Schulz"), "Krutolo Zitterhand", "Zuordnung wirkt")
+    eq(DB.GetMain("Anna Krause"), "Anna Krause", "die andere Anna bleibt frei")
+    g.alts = {}
+end)
+
+test("1.5.1: nicht eindeutiger Vorname bleibt, Hinweis einmal nach der Gildenliste", function()
+    Stub.roster = {}
+    local g = LoadSession({ ["Anna"] = "Krutolo Zitterhand" }, 6)
+    eq(Printed("CORE_ALTS_AMBIGUOUS"), nil, "kein Hinweis vor der Gildenliste")
+    Stub.roster = WithRoster()
+    RosterEvent()
+    eq(g.alts["Anna"], "Krutolo Zitterhand", "bleibt stehen, nicht geraten")
+    eq(Printed("CORE_ALTS_AMBIGUOUS"), "Anna", "Hinweis nennt den Namen")
+    eq(Printed("CORE_ALTS_UNMATCHED"), nil, "nicht als 'ohne Treffer' gemeldet")
+    Stub.printed = {}
+    Stub.roster = WithRoster({ "Mara Funkenflug" }) -- Gildenliste aendert sich
+    RosterEvent()
+    eq(Printed("CORE_ALTS_AMBIGUOUS"), nil, "nur einmal je Sitzung")
+    g.alts = {}
+end)
+
+test("1.5.1: Name nirgends gefunden bleibt, eigener Hinweis", function()
+    Stub.roster = WithRoster()
+    local g = LoadSession({ ["Geistling"] = "Krutolo Zitterhand", ["Anna"] = "Krutolo Zitterhand" }, 6)
+    RosterEvent()
+    eq(g.alts["Geistling"], "Krutolo Zitterhand", "bleibt stehen")
+    eq(Printed("CORE_ALTS_UNMATCHED"), "Geistling", "Hinweis ohne Treffer")
+    eq(Printed("CORE_ALTS_AMBIGUOUS"), "Anna", "Hinweis nicht eindeutig")
+    truthy(GrindkeepLocale["CORE_ALTS_UNMATCHED"] ~= "CORE_ALTS_UNMATCHED", "Text vorhanden")
+    g.alts = {}
+end)
+
+test("1.5.1: vorhandene Zuordnung unter dem vollen Namen gewinnt", function()
+    Stub.roster = {}
+    local g = LoadSession({ ["Kleinkrut"] = "Anna Krause", ["Kleinkrut Zitterhand"] = "Krutolo Zitterhand" }, 6)
+    Stub.roster = WithRoster({ "Kleinkrut Zitterhand" })
+    RosterEvent()
+    eq(AltsText(g), "Kleinkrut Zitterhand=Krutolo Zitterhand", "volle Zuordnung bleibt, Kurzname entfaellt")
+    g.alts = {}
+end)
+
+test("1.5.1: nichts offen - Gildenlisten-Ereignisse loesen keine Arbeit aus", function()
+    Stub.roster = WithRoster()
+    local g = LoadSession({ ["Kleinkrut Zitterhand"] = "Krutolo Zitterhand" }, 6)
+    RosterEvent()
+    local runs = DB.altState.runs
+    local timers = Stub.PendingTimers()
+    for _ = 1, 5 do Stub.Fire("GUILD_ROSTER_UPDATE") end
+    eq(Stub.PendingTimers(), timers, "kein Timer eingeplant")
+    for _ = 1, 20 do RosterEvent(5) end
+    eq(DB.altState.runs, runs, "kein Aufloese-Versuch")
+    -- Kurzname offen: genau ein Versuch, auch bei vielen Ereignissen
+    g.alts["Geistling"] = "Krutolo Zitterhand"
+    DB.altState.open = nil
+    RosterEvent(10)
+    eq(DB.altState.runs, runs + 1, "ein Versuch fuer zehn Ereignisse")
+    RosterEvent(10)
+    eq(DB.altState.runs, runs + 1, "unveraenderte Quellen: kein weiterer Versuch")
+    g.alts = {}
+end)
+
+test("1.5.1: Namen ohne Leerzeichen ueberall (Retail): kein Hinweis, danach Ruhe", function()
+    local g = DB.GetGuildData()
+    local savedTx, savedLoot = g.transactions, g.loot
+    g.transactions, g.loot = {}, {}
+    local ok, err = pcall(function()
+        Stub.roster = { { name = "Twinky-" .. Stub.realm, rank = 1 }, { name = "Mainy-" .. Stub.realm, rank = 1 } }
+        LoadSession({ ["Twinky"] = "Mainy" }, 6)
+        local before = DB.altState.runs
+        RosterEvent()
+        local runs = DB.altState.runs
+        eq(runs, before + 1, "einmal geprueft")
+        eq(DB.ShortAltsOpen(), false, "danach nichts offen")
+        eq(Printed("CORE_ALTS_UNMATCHED"), nil, "kein Hinweis")
+        eq(Printed("CORE_ALTS_AMBIGUOUS"), nil, "kein Hinweis")
+        eq(DB.GetMain("Twinky"), "Mainy", "Zuordnung unveraendert")
+        Stub.roster = { { name = "Twinky-" .. Stub.realm, rank = 1 } }
+        RosterEvent(5)
+        eq(DB.altState.runs, runs, "kein weiterer Versuch")
+    end)
+    g.transactions, g.loot = savedTx, savedLoot
+    DB.RebuildSummaries(g)
+    g.alts = {}
+    if not ok then error(err, 0) end
+end)
+
+test("1.5.1: zweimal laden aendert nichts", function()
+    Stub.roster = {}
+    local g = LoadSession({ ["Kleinkrut"] = "Krutolo", ["Anna"] = "Krutolo", ["Geistling"] = "Krutolo" }, 5)
+    Stub.roster = WithRoster({ "Kleinkrut Zitterhand" })
+    RosterEvent()
+    local first = AltsText(g)
+    eq(first, "Anna=Krutolo Zitterhand;Geistling=Krutolo Zitterhand;Kleinkrut Zitterhand=Krutolo Zitterhand", "nach dem ersten Laden")
+    LoadSession(g.alts, GrindkeepDB.schemaVersion)
+    RosterEvent()
+    eq(AltsText(g), first, "nach dem zweiten Laden")
+    g.alts = {}
+end)
+
+test("1.5.1: Spieleruebersicht mit Kurznamen neben vollen Namen wird beim Laden neu aufgebaut", function()
+    local g = DB.GetGuildData()
+    g.playerSummary["Krutolo"] = { goldDeposited = 0, goldWithdrawn = 0, itemDeposits = 1, itemWithdrawals = 0,
+        byCategory = {}, lastActivity = 0, txCount = 1 } -- so zaehlte 1.4.1 einen neuen Vorgang
+    g.playerSummary["Unbekannt"] = { goldDeposited = 0, goldWithdrawn = 0, itemDeposits = 0, itemWithdrawals = 0,
+        byCategory = {}, lastActivity = 0, txCount = 1 }
+    LoadSession(g.alts, 6)
+    eq(g.playerSummary["Krutolo"], nil, "Kurzname weg")
+    truthy(g.playerSummary["Krutolo Zitterhand"], "voller Name bleibt")
+    eq(g.playerSummary["Unbekannt"], nil, "Uebersicht kommt aus den Vorgaengen")
+    -- ohne passenden vollen Namen: kein Neuaufbau
+    local marker = { goldDeposited = 0, goldWithdrawn = 0, itemDeposits = 0, itemWithdrawals = 0,
+        byCategory = {}, lastActivity = 0, txCount = 1 }
+    g.playerSummary["Unbekannt"] = marker
+    LoadSession(g.alts, 6)
+    eq(g.playerSummary["Unbekannt"], marker, "kein Neuaufbau ohne Kurzname neben vollem Namen")
+    DB.RebuildSummaries(g)
+end)
+Stub.roster = fullRoster
+DB.altState.hinted = false
+
 -- Sammelliste: Gegenstand, freier Text und ein dem Client unbekannter Gegenstand
 DB.AddCollectEntry({ itemID = 2770, itemName = "Kupfererz", target = 200, note = "für Fach 2" })
 DB.AddCollectEntry({ itemName = "Gold für Fach 3", target = 1 })
@@ -298,7 +510,7 @@ test("GKW1-Code: Huelle, Pruefsumme, Kopfzeile", function()
     local rows = rowsOf(decodeCode(code))
     eq(rows[1][1], "H", "erste Zeile")
     eq(rows[1][2], "1", "Formatversion bleibt 1")
-    eq(rows[1][7], "1.5.0", "Addon-Version")
+    eq(rows[1][7], "1.5.1", "Addon-Version")
     eq(rows[1][11], tostring(Stub.interface), "Interface")
     eq(counts.t, 5, "T")
 end)
@@ -3127,6 +3339,72 @@ test("Hinweis nur zu nicht einsehbaren Faechern: ruhiger eigener Satz, gemischt 
         eq(printedHas(Head("WEB_FRESH_TABS")), false, "gemischt: nicht der ruhige Satz")
         Stub.bank.tabs[2].viewable = true
     end)
+end)
+
+-- 1.5.1: Hat zwischendurch eine aeltere Version (1.4.x) die Bank gelesen,
+-- passen die gespeicherten Plaetze nicht mehr zum Bestand
+test("1.5.1: Plaetze nach einem Bank-Scan mit aelterer Version gelten als nicht vorhanden", function()
+    local inv = DB.GetInventory()
+    local saved, savedNow = {}, Stub.now
+    for k, v in pairs(inv) do saved[k] = v end
+    local function fpRows()
+        local n = 0
+        for _, r in ipairs(rowsOf(decodeCode((Web.BuildCode("alles"))))) do
+            if r[1] == "F" or r[1] == "P" then n = n + 1 end
+        end
+        return n
+    end
+    local function layout(count)
+        return { tabCount = 1, names = { [1] = "Handwerk" }, read = { [1] = true },
+                 slots = { [1] = { [1] = { 2770, count } } } }
+    end
+    local ok, err = pcall(function()
+        DB.SetInventorySnapshot({ [2770] = { count = 3, tabs = { [1] = 3 } } }, { [1] = "Handwerk" }, layout(3))
+        truthy(DB.GetBankLayout(), "Normalfall: Plaetze vorhanden")
+        eq(fpRows(), 2, "Normalfall: F- und P-Zeile")
+        -- Gegenprobe: spaeteres Speichern durch 1.5.x, danach Merker wie im Ablauf
+        Stub.now = Stub.now + 30
+        DB.SetInventorySnapshot({ [2770] = { count = 3, tabs = { [1] = 3 } } }, { [1] = "Handwerk" }, layout(3))
+        inv.tabAt = { [1] = Stub.now - 5 }
+        truthy(DB.GetBankLayout(), "Normalfall nach erneutem Speichern: Plaetze vorhanden")
+        eq(fpRows(), 2, "Normalfall nach erneutem Speichern: F- und P-Zeile")
+        -- 1.4.x liest die Bank: setzt nur items, tabs und scannedAt (Silbererz 2 statt 3)
+        Stub.now = Stub.now + 60
+        inv.items = { [2770] = { itemID = 2770, count = 2, tabs = { [1] = 2 } } }
+        inv.tabs = { [1] = "Handwerk" }
+        inv.scannedAt = Stub.now
+        eq(DB.GetBankLayout(), nil, "alte Plaetze gelten als nicht vorhanden")
+        eq(fpRows(), 0, "Code ohne F/P-Zeilen wie bei Daten aus 1.4.2")
+        -- 1.5.x liest die Bank wieder
+        DB.SetInventorySnapshot({ [2770] = { count = 2, tabs = { [1] = 2 } } }, { [1] = "Handwerk" }, layout(2))
+        eq(fpRows(), 2, "nach dem naechsten Lesen wieder mit Plaetzen")
+        -- Daten aus 1.5.0 (ohne Kennzeichen) bleiben gueltig, solange die
+        -- Plaetze zum Bestand passen
+        inv.layoutAt = nil
+        truthy(DB.GetBankLayout(), "Daten aus 1.5.0: Plaetze vorhanden")
+        eq(fpRows(), 2, "Daten aus 1.5.0: F- und P-Zeile")
+        -- 1.5.0-Stand, danach liest 1.4.x die Bank mit anderem Inhalt
+        Stub.now = Stub.now + 60
+        inv.items = { [2770] = { itemID = 2770, count = 1, tabs = { [1] = 1 } } }
+        inv.scannedAt = Stub.now
+        eq(DB.GetBankLayout(), nil, "Daten aus 1.5.0, danach 1.4.x: alte Plaetze nicht vorhanden")
+        eq(fpRows(), 0, "Daten aus 1.5.0, danach 1.4.x: Code ohne F/P-Zeilen")
+        -- ... mit gleichem Inhalt: Plaetze passen weiter
+        inv.items = { [2770] = { itemID = 2770, count = 2, tabs = { [1] = 2 } } }
+        truthy(DB.GetBankLayout(), "gleicher Inhalt: Plaetze bleiben")
+        -- ein zusaetzlicher Gegenstand im Fach, den die Plaetze nicht kennen
+        inv.items[2775] = { itemID = 2775, count = 4, tabs = { [1] = 4 } }
+        eq(DB.GetBankLayout(), nil, "zusaetzlicher Gegenstand: Plaetze nicht vorhanden")
+    end)
+    for k in pairs(inv) do inv[k] = nil end
+    for k, v in pairs(saved) do inv[k] = v end
+    Stub.now = savedNow
+    if not ok then error(err, 0) end
+end)
+
+test("1.5.1: Plaetze passen nach jedem Speichern durch 1.5.x zum Bestand (alle Tests)", function()
+    truthy(layoutChecks > 100, "genug Speichervorgaenge gezaehlt (" .. layoutChecks .. ")")
+    eq(table.concat(layoutMismatch, ","), "", "Speichervorgaenge mit Abweichung")
 end)
 
 test("Chat-Ausgaben der neuen Ablaeufe enthalten kein loses |", function()

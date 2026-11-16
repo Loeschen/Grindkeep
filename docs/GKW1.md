@@ -1,6 +1,6 @@
 # Grindkeep → Webseite: Austauschformat GKW1
 
-Stand: Grindkeep 1.5.0 (Beta), 16.11.2026 (Ergänzung: Zeilen F und P für Fächer und Plätze, bis zu 8 Fächer, Fach-Nummer als Kennung). Davor 1.4.2, 08.10.2026 (Klasse und Unterklasse in der I-Zeile). Ursprünglich Grindkeep 1.4.0, 30.09.2026. Erzeugt im Spiel mit `/gkeep webseite` (Standard: seit dem letzten Export mit 7 Tagen Überlappung), `/gkeep webseite alles` oder `/gkeep webseite <Tage>`. Quelle: `WebExport.lua` im Addon.
+Stand: Grindkeep 1.5.1 (Beta), 16.11.2026 (Format unverändert; F/P-Zeilen fehlen auch, wenn zwischendurch eine ältere Grindkeep-Version die Bank gelesen hat). Davor 1.5.0, 16.11.2026 (Ergänzung: Zeilen F und P für Fächer und Plätze, bis zu 8 Fächer, Fach-Nummer als Kennung). Davor 1.4.2, 08.10.2026 (Klasse und Unterklasse in der I-Zeile). Ursprünglich Grindkeep 1.4.0, 30.09.2026. Erzeugt im Spiel mit `/gkeep webseite` (Standard: seit dem letzten Export mit 7 Tagen Überlappung), `/gkeep webseite alles` oder `/gkeep webseite <Tage>`. Quelle: `WebExport.lua` im Addon.
 
 ## Hülle
 
@@ -45,6 +45,8 @@ I	<ItemID>	<Qualität>	<classID>	<subclassID>
 ### Fächer und Plätze: Zeilen F und P (seit 1.5.0)
 
 Die Formatversion bleibt `1`. Es kommen zwei neue Zeilenarten dazu; ältere Leser ignorieren unbekannte Zeilenarten. Alle bisherigen Zeilen (H, T, S, C, I, E) bleiben Feld für Feld unverändert (auch E: weiter genau Anzahl T, Anzahl S, Anzahl C).
+
+Ohne F- und P-Zeilen kommt der Code, wenn die gespeicherten Daten noch keine Plätze haben (aus 1.4.2) und seit 1.5.1 auch, wenn zwischendurch eine ältere Grindkeep-Version (1.4.x) die Bank gelesen hat: dann passen die gespeicherten Plätze nicht mehr zum Bestand. Beides gilt bis zum nächsten Öffnen der Gildenbank mit 1.5.x.
 
 **Zeile F – ein gekauftes Gildenbankfach**
 
@@ -108,7 +110,7 @@ Unbekannte Zeilenarten ignorieren (spätere Versionen dürfen Arten ergänzen). 
 
 - **Zeiten sind Näherungen.** WoW liefert im Bank-Log nur „vor X Jahren/Monaten/Tagen/Stunden“. Derselbe Vorgang kann in zwei Exporten um bis zu ~1,5 Std. (jung) bzw. ~10 % seines Alters (älter als 28 Tage, mindestens 3 Tage) abweichen. Grindkeep selbst gleicht so ab: `Toleranz = 5400 s`, ab einem Alter von 28 Tagen `max(3 Tage, 10 % des Alters)`.
 - **Doppelt-Schutz:** Inhaltsschlüssel ohne Zeit = (Art, Aktion mit `withdrawal`→`withdraw`, Spielerschlüssel, ItemID bzw. Kupfer, Menge, Fach-Nr.; nie der Fachname). Ein neuer Vorgang gilt als bekannt, wenn ein gespeicherter mit gleichem Schlüssel innerhalb der Toleranz liegt; jeder gespeicherte wird höchstens einmal zugeordnet (dem zeitlich nächsten). Mehrere gleiche Vorgänge in derselben Stunde bleiben so einzeln.
-- **Spielerschlüssel (seit Grindkeep 1.4.2):** der volle Name mit Nachname und Bindestrich, wie im Bank-Log (z. B. „Anna Meier-Schulz“; Leerzeichen nur vereinheitlicht), und nur bei einem fremden Realm `-Realm` dahinter. Leer/`?`/`Unbekannt` = kein Spieler. Bis 1.4.1 galt nur der Vorname – dadurch fielen z. B. „Anna Meier-Schulz“ und „Anna Krause“ zusammen.
+- **Spielerschlüssel (seit Grindkeep 1.4.2):** der volle Name mit Nachname und Bindestrich, wie im Bank-Log (z. B. „Anna Meier-Schulz“; Leerzeichen nur vereinheitlicht), und nur bei einem fremden Realm `-Realm` dahinter. Leer/`?`/`Unbekannt` = kein Spieler. Die T-Zeilen enthielten auch in 1.4.1 schon den vollen Namen aus dem Bank-Log. Bis 1.4.1 war nur der interne Schlüssel im Addon (Twink-Zuordnungen, Spielerübersicht) der Vorname, bei einem Bindestrich-Nachnamen „Vorname-Teil nach dem Bindestrich“ (z. B. „Anna-Schulz“) – im Addon fielen dadurch z. B. „Anna Meier-Schulz“ und „Anna Krause“ zusammen, im Code nicht.
 - **Überlappung ist Absicht:** Der Standard-Export enthält die letzten 7 Tage vor dem letzten Export erneut. Der Doppelt-Schutz muss das abfangen.
 - **Bestand und Sammelliste sind Momentaufnahmen:** bei jedem Import komplett ersetzen (mit „Stand: <Exportzeit>, von <Exporteur>“).
 - Geister-Einträge (ohne Spieler und ohne echte Item-ID/Menge, Zeit vor 2000) filtert Grindkeep schon heraus; die Webseite verwirft sie trotzdem defensiv.

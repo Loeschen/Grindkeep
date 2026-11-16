@@ -2078,6 +2078,44 @@ local function RequestPendingItems()
     end
 end
 
+-- Twink-Zuordnungen mit Kurznamen aus 1.4.1 nachholen (seit 1.5.1): beim
+-- Laden ist die Gildenliste meist noch leer, ein Twink ohne eigene
+-- Bankvorgaenge blieb dann als Kurzname stehen. Sobald die Gildenliste Daten
+-- hat, versucht Grindkeep es erneut (2 Sekunden nach dem ersten Ereignis;
+-- weitere Ereignisse in dieser Zeit loesen nichts zusaetzlich aus). Ohne
+-- Kurznamen kostet ein Ereignis nur die Abfrage eines Merkers. Mit dem
+-- Einlesen der Gildenbank hat das nichts zu tun.
+local ALT_RETRY_SECONDS = 2
+local altRetryPending = false
+local function RetryShortAlts()
+    DB.altState.changed = false
+    local ambiguous, missing = DB.ResolveShortAlts()
+    if ambiguous and #ambiguous > 0 then
+        Print(string.format(L["CORE_ALTS_AMBIGUOUS"], table.concat(ambiguous, ", ")))
+    end
+    if missing and #missing > 0 then
+        Print(string.format(L["CORE_ALTS_UNMATCHED"], table.concat(missing, ", ")))
+    end
+    if DB.altState.changed and _G.GrindkeepUI and _G.GrindkeepUI.Refresh then _G.GrindkeepUI.Refresh() end
+end
+-- Eigener Schutz statt Guarded: ein Fehler hier darf kein Einlesen beenden
+local function SafeRetryShortAlts()
+    altRetryPending = false
+    local ok, err = pcall(RetryShortAlts)
+    if not ok then Print(tostring(err)) end
+end
+local altFrame = CreateFrame("Frame")
+altFrame:RegisterEvent("GUILD_ROSTER_UPDATE")
+altFrame:SetScript("OnEvent", function()
+    if altRetryPending or not DB.ShortAltsOpen() then return end
+    altRetryPending = true
+    if C_Timer and C_Timer.After then
+        C_Timer.After(ALT_RETRY_SECONDS, SafeRetryShortAlts)
+    else
+        SafeRetryShortAlts()
+    end
+end)
+
 frame:SetScript("OnEvent", function(self, event, ...)
     if event == "ADDON_LOADED" then
         local addonName = ...
@@ -2087,10 +2125,8 @@ frame:SetScript("OnEvent", function(self, event, ...)
             if removed and removed > 0 and DB.GetSetting("scanChatMessages") then
                 Print(string.format(L["CORE_PRUNED"], removed))
             end
-            -- Umstieg auf volle Namen (1.4.2): nicht eindeutige Twinks melden
-            if DB.ambiguousAlts and #DB.ambiguousAlts > 0 then
-                Print(string.format(L["CORE_ALTS_AMBIGUOUS"], table.concat(DB.ambiguousAlts, ", ")))
-            end
+            -- Nicht eindeutige oder nicht gefundene Twinks meldet seit 1.5.1
+            -- RetryShortAlts (oben), erst wenn die Gildenliste da ist
             if _G.GrindkeepStyle then _G.GrindkeepStyle.Apply() end
             if _G.GrindkeepUI and _G.GrindkeepUI.ApplySavedSettings then
                 _G.GrindkeepUI.ApplySavedSettings()
