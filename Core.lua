@@ -2091,21 +2091,29 @@ local ALT_RETRY_SECONDS = 2
 local ALT_REPORT_PER_LINE = 5
 local altRetryPending = false
 local SafeRetryShortAlts
-local function RetryShortAlts()
-    DB.altState.changed = false
-    local ambiguous, missing, resolved = DB.ResolveShortAlts()
-    -- Jede Zuordnung, die Grindkeep selbst nachgeholt hat, nennen (nie
-    -- still); bei vielen auf mehrere Zeilen verteilt
-    if resolved and #resolved > 0 then
-        local parts = {}
+-- Jede Zuordnung, die Grindkeep selbst nachgeholt hat, nennen (nie still);
+-- bei vielen auf mehrere Zeilen verteilt. Als gemeldet gilt eine Zeile erst,
+-- wenn sie ohne Fehler ausgegeben wurde; sonst beim naechsten Durchgang oder
+-- Gildenlisten-Ereignis dieser Sitzung erneut.
+local function FlushAltReports()
+    local resolved = DB.PendingAltReports()
+    if #resolved > 0 then
+        local parts, entries = {}, {}
         for i, e in ipairs(resolved) do
             table.insert(parts, e[1] .. " \226\134\146 " .. e[2])
+            table.insert(entries, e)
             if #parts == ALT_REPORT_PER_LINE or i == #resolved then
-                Print(string.format(L["CORE_ALTS_RESOLVED"], table.concat(parts, "; ")))
-                parts = {}
+                local line = string.format(L["CORE_ALTS_RESOLVED"], table.concat(parts, "; "))
+                if pcall(Print, line) then DB.MarkAltsReported(entries) end
+                parts, entries = {}, {}
             end
         end
     end
+end
+local function RetryShortAlts()
+    DB.altState.changed = false
+    local ambiguous, missing = DB.ResolveShortAlts()
+    FlushAltReports()
     if ambiguous and #ambiguous > 0 then
         Print(string.format(L["CORE_ALTS_AMBIGUOUS"], table.concat(ambiguous, ", ")))
     end
@@ -2134,14 +2142,10 @@ SafeRetryShortAlts = function()
 end
 local altFrame = CreateFrame("Frame")
 altFrame:RegisterEvent("GUILD_ROSTER_UPDATE")
--- Gildenwechsel frueh bemerken, solange noch die alte Gildenliste im Spiel
--- steht (Database.ShortAltsOpen merkt sie sich und verwendet sie nicht)
-altFrame:RegisterEvent("PLAYER_GUILD_UPDATE")
-altFrame:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_GUILD_UPDATE" then
-        DB.ShortAltsOpen()
-        return
-    end
+altFrame:SetScript("OnEvent", function()
+    -- neues Ereignis: Pruefungen bei einer Luecke in der Liste wieder frei
+    DB.altState.gapTries = 0
+    FlushAltReports()
     if altRetryPending or not DB.ShortAltsOpen() then return end
     ScheduleShortAlts()
 end)

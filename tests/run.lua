@@ -583,8 +583,9 @@ test("1.5.1: Gildenliste mit Luecken (Zahl stimmt, Namen fehlen noch): erst aufl
             Stub.Advance(10)
             eq(DB.altState.runs, runs, "mit Luecken kein Versuch")
             eq(AltsText(g), "Lena=Krutolo Zitterhand", "nichts aufgeloest")
+            eq(Stub.PendingTimers(), 0, "nach hoechstens 5 Pruefungen kein Timer mehr")
             filled = true -- gleiche Zahl, jetzt mit allen Namen
-            Stub.Advance(5)
+            RosterEvent()
             eq(DB.altState.runs, runs + 1, "danach ein Versuch, obwohl die Zahl gleich blieb")
             eq(AltsText(g), "Lena=Krutolo Zitterhand", "zwei Lenas: nicht eindeutig, nicht Lena Graumähne")
             eq(Printed("CORE_ALTS_AMBIGUOUS"), "Lena", "Hinweis")
@@ -692,55 +693,220 @@ test("1.5.1: Kurzname als Main laesst sich mit den Befehlen berichtigen", functi
     end)
 end)
 
-test("1.5.1: Gildenwechsel in der Sitzung, alte Gildenliste steht noch: nicht aufloesen", function()
-    local otherKey = "Zweite Gilde-" .. Stub.realm
-    local savedInfo = _G.GetGuildInfo
-    local ok, err = pcall(function()
-        GrindkeepDB.guilds[otherKey] = nil
-        local other = DB.EnsureGuildData(otherKey)
-        other.alts = { ["Kleinkrut"] = "Zoltan Schattenfell" }
-        -- beide Listen ohne den eigenen Charakter: der Schutz haengt nicht daran
-        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand" }, true)
-        LoadSession({ ["Geistling"] = "Krutolo Zitterhand" }, 6)
+-- Kein Durchgang entfernt eine Zuordnung, ausser beim Zusammenlegen mit
+-- einer gleichen (derselbe Twink, derselbe Main)
+local function NothingLost(before, g)
+    local function fullOf(name)
+        if name:find(" ", 1, true) then return name end
+        for a, m in pairs(g.alts) do
+            if a:find(" ", 1, true) and DB.Key141(a) == name then return a end
+            if m:find(" ", 1, true) and DB.Key141(m) == name then return m end
+        end
+        return name
+    end
+    for k, v in pairs(before) do
+        if g.alts[k] == nil then
+            local full = fullOf(k)
+            truthy(full ~= k and g.alts[full] ~= nil
+                and DB.Key141(DB.GetMain(full)) == DB.Key141(DB.GetMain(fullOf(v))),
+                "Zuordnung " .. k .. " -> " .. v .. " ging verloren")
+        end
+    end
+end
+
+test("1.5.1: Aufloesung wuerde einen Kreis bilden (Main getauscht): nichts geht verloren", function()
+    WithTx({ "Krutolo Zitterhand" }, function()
+        -- 1.4.1: Pip Kleinfuss Twink von Zorro Nachtwind; danach Main getauscht
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Pip Kleinfuss", "Zorro Nachtwind" })
+        local alts = { ["Pip"] = "Zorro", ["Zorro Nachtwind"] = "Pip Kleinfuss" }
+        local before = { ["Pip"] = "Zorro", ["Zorro Nachtwind"] = "Pip Kleinfuss" }
+        local g = LoadSession(alts, 6)
         RosterEvent()
-        _G.GetGuildInfo = function() return "Zweite Gilde", "Mitglied", 3, nil end
-        RosterEvent() -- Ereignis, aber noch die Liste der ersten Gilde
-        Stub.Advance(10)
-        eq(AltsText(other), "Kleinkrut=Zoltan Schattenfell", "nicht mit der alten Liste aufgeloest")
-        Stub.roster = RawRoster({ "Zoltan Schattenfell", "Kleinkrut Grauhaar" }, true)
+        eq(AltsText(g), "Pip=Zorro;Zorro Nachtwind=Pip Kleinfuss", "beide Zuordnungen bleiben")
+        eq(Printed("CORE_ALTS_AMBIGUOUS"), "Pip, Zorro", "Kurznamen als nicht eindeutig gemeldet")
+        eq(g.unclearShortAlts and g.unclearShortAlts["Pip"], true, "dauerhaft gemerkt")
+        NothingLost(before, g)
+        -- ebenso mit vertauschten Rollen
+        before = { ["Kleinkrut"] = "Krutolo", ["Krutolo Zitterhand"] = "Kleinkrut Zitterhand" }
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand" })
+        g = LoadSession({ ["Kleinkrut"] = "Krutolo", ["Krutolo Zitterhand"] = "Kleinkrut Zitterhand" }, 6)
         RosterEvent()
-        eq(AltsText(other), "Kleinkrut Grauhaar=Zoltan Schattenfell", "mit der neuen Liste aufgeloest")
+        eq(AltsText(g), "Kleinkrut=Krutolo;Krutolo Zitterhand=Kleinkrut Zitterhand", "beide bleiben")
+        eq(Printed("CORE_ALTS_AMBIGUOUS"), "Kleinkrut, Krutolo", "nicht eindeutig")
+        NothingLost(before, g)
     end)
-    _G.GetGuildInfo = savedInfo
+end)
+
+test("1.5.1: Zusammenlegen mit gleicher Zuordnung ist das einzige Entfernen", function()
+    WithTx({ "Krutolo Zitterhand" }, function()
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand", "Twinkie Zitterhand" })
+        local before = { ["Kleinkrut"] = "Krutolo", ["Kleinkrut Zitterhand"] = "Krutolo Zitterhand",
+            ["Twinkie"] = "Kleinkrut", ["Kettchen"] = "Twinkie" }
+        local alts = {}
+        for k, v in pairs(before) do alts[k] = v end
+        local g = LoadSession(alts, 6)
+        RosterEvent()
+        eq(g.alts["Kleinkrut"], nil, "zusammengelegt")
+        eq(g.alts["Kleinkrut Zitterhand"], "Krutolo Zitterhand", "gleiche Aussage bleibt")
+        eq(DB.GetMain("Twinkie Zitterhand"), "Krutolo Zitterhand", "Kette aufgeloest")
+        NothingLost(before, g)
+    end)
+end)
+
+test("1.5.1: dauerhafte Luecke in der Gildenliste: hoechstens 5 Pruefungen je Ereignis, kein Dauerlauf", function()
+    WithTx({ "Krutolo Zitterhand" }, function()
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Lena Graumähne", "Kleinkrut Zitterhand" })
+        local orig = _G.GetGuildRosterInfo
+        local calls = 0
+        _G.GetGuildRosterInfo = function(i)
+            calls = calls + 1
+            if i == 2 then return nil end
+            return orig(i)
+        end
+        local ok, err = pcall(function()
+            local g = LoadSession({ ["Kleinkrut"] = "Krutolo Zitterhand" }, 6)
+            Stub.Fire("GUILD_ROSTER_UPDATE")
+            Stub.Advance(600)
+            local members = #Stub.roster
+            truthy(calls <= (DB.ALT_GAP_TRIES + 1) * members, "hoechstens 5 volle Lesungen (" .. calls .. " Abrufe)")
+            eq(Stub.PendingTimers(), 0, "kein Timer mehr")
+            eq(AltsText(g), "Kleinkrut=Krutolo Zitterhand", "nichts aufgeloest")
+            calls = 0
+            Stub.Fire("GUILD_ROSTER_UPDATE")
+            Stub.Advance(600)
+            truthy(calls > 0 and calls <= (DB.ALT_GAP_TRIES + 1) * members, "nach neuem Ereignis wieder hoechstens 5")
+            eq(Stub.PendingTimers(), 0, "wieder kein Timer")
+        end)
+        _G.GetGuildRosterInfo = orig
+        if not ok then error(err, 0) end
+    end)
+end)
+
+test("1.5.1: Chat-Zeile scheitert: Aufloesung wird im naechsten Durchgang noch einmal gemeldet", function()
+    WithTx({ "Krutolo Zitterhand" }, function()
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand" })
+        local g = LoadSession({ ["Kleinkrut"] = "Krutolo Zitterhand" }, 6)
+        local op = _G.print
+        local n = 0
+        _G.print = function(...)
+            n = n + 1
+            if n == 1 then error("Chat kaputt") end
+            return op(...)
+        end
+        local ok, err = pcall(function()
+            RosterEvent()
+            eq(Printed("CORE_ALTS_RESOLVED"), nil, "erste Zeile ging verloren")
+            eq(AltsText(g), "Kleinkrut Zitterhand=Krutolo Zitterhand", "aufgeloest")
+            RosterEvent() -- naechstes Gildenlisten-Ereignis
+            eq(Printed("CORE_ALTS_RESOLVED"), "Kleinkrut Zitterhand \226\134\146 Krutolo Zitterhand", "nachgemeldet")
+            Stub.printed = {}
+            table.insert(g.transactions, { id = 990011, ts = Stub.now, player = "Krutolo Zitterhand", kind = "item",
+                action = "deposit", itemID = 2770, count = 1, tab = 1 })
+            RosterEvent()
+            eq(Printed("CORE_ALTS_RESOLVED"), nil, "nur einmal erfolgreich gemeldet")
+        end)
+        _G.print = op
+        if not ok then error(err, 0) end
+    end)
+end)
+
+-- Zweite Gilde fuer die Wechsel-Tests: fn(other) mit Daten der zweiten Gilde
+local function WithSecondGuild(fn)
+    local otherKey = "Zweite Gilde-" .. Stub.realm
+    local savedInfo, savedInGuild = _G.GetGuildInfo, _G.IsInGuild
+    GrindkeepDB.guilds[otherKey] = nil
+    local other = DB.EnsureGuildData(otherKey)
+    local ok, err = pcall(fn, other)
+    _G.GetGuildInfo, _G.IsInGuild = savedInfo, savedInGuild
     GrindkeepDB.guilds[otherKey] = nil
     DB.GetGuildData().alts = {}
     Stub.roster = fullRoster
     if not ok then error(err, 0) end
+end
+local function InSecondGuild() _G.GetGuildInfo = function() return "Zweite Gilde", "Mitglied", 3, nil end end
+
+test("1.5.1: Realm kommt erst spaeter (kein echter Gildenwechsel): wird aufgeloest und genannt", function()
+    -- das Zusammenlegen der Tabelle ohne Realm vergibt IDs neu: Gildendaten
+    -- danach vollstaendig zuruecksetzen
+    local real = DB.GetGuildData()
+    local savedFields = {}
+    for k, v in pairs(real) do savedFields[k] = v end
+    WithTx({ "Krutolo Zitterhand" }, function()
+        local savedRealm = _G.GetNormalizedRealmName
+        local ok, err = pcall(function()
+            local g = LoadSession({ ["Kleinkrut"] = "Krutolo Zitterhand" }, 6)
+            Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand" })
+            _G.GetNormalizedRealmName = function() return nil end
+            Stub.Fire("GUILD_ROSTER_UPDATE") -- Schluessel noch ohne Realm
+            _G.GetNormalizedRealmName = savedRealm
+            RosterEvent()
+            eq(AltsText(DB.GetGuildData()), "Kleinkrut Zitterhand=Krutolo Zitterhand", "aufgeloest")
+            eq(Printed("CORE_ALTS_RESOLVED"), "Kleinkrut Zitterhand \226\134\146 Krutolo Zitterhand", "genannt")
+        end)
+        _G.GetNormalizedRealmName = savedRealm
+        GrindkeepDB.guilds["Die Grindgilde"] = nil
+        if not ok then error(err, 0) end
+    end)
+    for k in pairs(real) do real[k] = nil end
+    for k, v in pairs(savedFields) do real[k] = v end
+    real.alts = {}
 end)
 
-test("1.5.1: Gildenwechsel in der Sitzung: neue Gilde bekommt ihren eigenen Hinweis", function()
-    local otherKey = "Zweite Gilde-" .. Stub.realm
-    local savedInfo = _G.GetGuildInfo
-    local ok, err = pcall(function()
-        GrindkeepDB.guilds[otherKey] = nil
-        local other = DB.EnsureGuildData(otherKey)
-        other.alts = { ["Nebel"] = "Zoltan Schattenfell" }
-        Stub.roster = WithRoster()
+test("1.5.1: echter Gildenwechsel A nach B in der Sitzung: in B nichts, nach /reload schon", function()
+    WithSecondGuild(function(other)
+        other.alts = { ["Kleinkrut"] = "Zoltan Schattenfell" }
+        Stub.roster = RawRoster({ "Krutolo Zitterhand", "Kleinkrut Zitterhand" })
         LoadSession({ ["Geistling"] = "Krutolo Zitterhand" }, 6)
         RosterEvent()
         eq(Printed("CORE_ALTS_UNMATCHED"), "Geistling", "Hinweis erste Gilde")
         Stub.printed = {}
-        _G.GetGuildInfo = function() return "Zweite Gilde", "Mitglied", 3, nil end
-        Stub.Fire("PLAYER_GUILD_UPDATE", "player") -- die alte Gildenliste steht noch im Spiel
-        Stub.roster = RawRoster({ "Zoltan Schattenfell" })
+        InSecondGuild()
+        RosterEvent() -- noch die Liste der ersten Gilde
+        Stub.roster = RawRoster({ "Zoltan Schattenfell", "Kleinkrut Grauhaar" })
         RosterEvent()
-        eq(Printed("CORE_ALTS_UNMATCHED"), "Nebel", "eigener Hinweis der zweiten Gilde")
+        Stub.Advance(10)
+        eq(AltsText(other), "Kleinkrut=Zoltan Schattenfell", "in dieser Sitzung nichts aufgeloest")
+        eq(#Stub.printed, 0, "kein Hinweis fuer die neue Gilde")
+        eq(Stub.PendingTimers(), 0, "kein Timer")
+        LoadSession(other.alts, 6) -- /reload in der zweiten Gilde
+        RosterEvent()
+        eq(AltsText(other), "Kleinkrut Grauhaar=Zoltan Schattenfell", "nach /reload aufgeloest")
     end)
-    _G.GetGuildInfo = savedInfo
-    GrindkeepDB.guilds[otherKey] = nil
-    DB.GetGuildData().alts = {}
-    Stub.roster = fullRoster
-    if not ok then error(err, 0) end
+end)
+
+test("1.5.1: Gildenwechsel A, keine Gilde, B: in B nichts in dieser Sitzung", function()
+    WithSecondGuild(function(other)
+        other.alts = { ["Kleinkrut"] = "Zoltan Schattenfell" }
+        Stub.roster = RawRoster({ "Krutolo Zitterhand" })
+        LoadSession({ ["Geistling"] = "Krutolo Zitterhand" }, 6)
+        RosterEvent()
+        _G.IsInGuild = function() return false end
+        _G.GetGuildInfo = function() return nil end
+        Stub.roster = {}
+        RosterEvent()
+        _G.IsInGuild = function() return true end
+        InSecondGuild()
+        Stub.roster = RawRoster({ "Zoltan Schattenfell", "Kleinkrut Grauhaar" })
+        RosterEvent()
+        eq(AltsText(other), "Kleinkrut=Zoltan Schattenfell", "nichts aufgeloest")
+    end)
+end)
+
+test("1.5.1: Gildenwechsel, alte Liste in anderer Reihenfolge: nichts aufloesen", function()
+    WithSecondGuild(function(other)
+        other.alts = { ["Kleinkrut"] = "Zoltan Schattenfell" }
+        local names = { "Krutolo Zitterhand", "Kleinkrut Zitterhand", "Zoltan Schattenfell" }
+        Stub.roster = RawRoster(names)
+        LoadSession({ ["Geistling"] = "Krutolo Zitterhand" }, 6)
+        RosterEvent()
+        InSecondGuild()
+        local rev = {}
+        for i = #Stub.roster, 1, -1 do rev[#rev + 1] = Stub.roster[i] end
+        Stub.roster = rev
+        RosterEvent()
+        Stub.Advance(10)
+        eq(AltsText(other), "Kleinkrut=Zoltan Schattenfell", "nicht mit der alten Liste aufgeloest")
+    end)
 end)
 
 test("1.5.1: nichts offen - Gildenlisten-Ereignisse loesen keine Arbeit aus", function()

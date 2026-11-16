@@ -294,13 +294,15 @@ end
 --   count:  Mitgliederzahl bei der letzten Pruefung (Gildenliste vollstaendig?)
 --   waiting: Gildenliste noch nicht stabil, bald erneut pruefen (Core.lua)
 --   reported: in dieser Sitzung schon im Chat genannte Aufloesungen
---   staleRoster: Gildenliste beim Gildenwechsel in dieser Sitzung (nicht verwenden)
+--   pendingReport: aufgeloest, aber noch nicht erfolgreich im Chat gemeldet
+--   gapTries: Pruefungen mit Luecken in der Gildenliste seit dem letzten Ereignis
+--   guildName, switched: Gildenname dieser Sitzung; true nach einem Wechsel
 --   hinted: Hinweis im Chat schon gezeigt
 --   runs:   Zahl der vollen Aufloese-Versuche (fuer die Tests)
 --   changed: der letzte Versuch hat Zuordnungen geaendert
 --   ready:   Database.OnLoad ist gelaufen
 local altState = { g = nil, open = nil, sig = nil, count = nil, waiting = false, hinted = false, runs = 0,
-    changed = false, ready = false, reported = {} }
+    changed = false, ready = false, reported = {}, pendingReport = {}, gapTries = 0 }
 Database.altState = altState
 
 local function ResolveMain(alts, name)
@@ -1707,7 +1709,10 @@ Database.Key141 = Key141
 -- (oder nil). Rueckgabe: Einstufung der Kurznamen (Name -> "ambiguous"
 -- oder "missing"; aufgeloeste fehlen), ob sich etwas geaendert hat, ob es
 -- ueberhaupt volle Namen gibt.
-local function ExpandShortAltNames(g, roster)
+-- block: Kurznamen, die dieser Versuch nicht aufloesen darf (wie "nicht
+-- eindeutig"). Vierte Rueckgabe: Kurzname -> { full = voller Name, alt =
+-- als Twink aufgeloest } fuer alles, was aufgeloest wurde.
+local function ExpandShortAltNames(g, roster, block)
     local byKey = {}
     local anyFull = false
     local function seen(name)
@@ -1734,15 +1739,19 @@ local function ExpandShortAltNames(g, roster)
     -- Rueckgabe: der eine passende volle Name oder nil. Einmal als nicht
     -- eindeutig eingestuft bleibt nicht eindeutig (Handarbeit), auch wenn
     -- spaeter nur noch ein Kandidat da ist.
+    local resmap = {}
     local function lookup(name)
         if not IsShortName(name) then return nil end
-        if unclear[name] then
+        if unclear[name] or (block and block[name]) then
             class[name] = "ambiguous"
             return nil
         end
         local only, n = nil, 0
         for full in pairs(byKey[name] or {}) do only, n = full, n + 1 end
-        if n == 1 then return only end
+        if n == 1 then
+            resmap[name] = resmap[name] or { full = only }
+            return only
+        end
         class[name] = (n == 0) and "missing" or "ambiguous"
         return nil
     end
@@ -1755,6 +1764,7 @@ local function ExpandShortAltNames(g, roster)
         if m ~= main then changed = true end
         local full = lookup(alt)
         if full then
+            resmap[alt].alt = true
             if not groups[full] then
                 groups[full] = {}
                 table.insert(order, full)
@@ -1799,7 +1809,7 @@ local function ExpandShortAltNames(g, roster)
         end
     end
     if g.unclearShortAlts then PruneUnclear(g) end
-    return class, changed, anyFull
+    return class, changed, anyFull, resmap
 end
 Database.ExpandShortAltNames = ExpandShortAltNames
 
@@ -1810,37 +1820,90 @@ local function HasShortAlts(g)
     return false
 end
 
--- Alle Namen der Gildenliste in Reihenfolge, als ein Text (nur beim
--- Gildenwechsel in einer Sitzung gebraucht)
-local function RosterFingerprint()
-    local n = (IsInGuild and IsInGuild() and GetNumGuildMembers and GetNumGuildMembers()) or 0
-    local names = {}
-    for i = 1, n do names[i] = tostring(GetGuildRosterInfo and GetGuildRosterInfo(i)) end
-    return table.concat(names, "\n")
-end
-
 -- Stehen in den Twink-Zuordnungen der aktuellen Gilde noch Kurznamen
 -- (seit 1.5.1)? Billig: das Ergebnis gilt bis zur naechsten Aenderung der
 -- Zuordnungen (SetAlt, ClearAlt, NormalizeAlts) oder bis zum Gildenwechsel;
 -- die Gildenliste wird dafuer nicht gelesen.
+-- Gildenwechsel: Grindkeep merkt sich je Sitzung den Gildennamen (ohne
+-- Realm), fuer den es aufloest. Aendert er sich in derselben Sitzung (auch
+-- ueber "keine Gilde"), loest es in dieser Sitzung nichts mehr auf: die
+-- Gildenliste im Spiel kann noch die der alten Gilde sein. Nach dem
+-- naechsten Einloggen oder /reload laeuft es normal.
 function Database.ShortAltsOpen()
     if not altState.ready then return false end -- vor Database.OnLoad
+    if altState.switched then return false end
+    local name = GetGuildInfo and GetGuildInfo("player")
+    if type(name) == "string" and name ~= "" then
+        if altState.guildName == nil then
+            altState.guildName = name
+        elseif altState.guildName ~= name then
+            altState.switched, altState.open, altState.waiting = true, false, false
+            return false
+        end
+    end
     local g = GetGuildData()
     if not g then return false end
     if altState.g ~= g or altState.open == nil then
-        if altState.g ~= g then
-            -- andere Gilde: eigene Pruefung und eigener Hinweis
-            altState.sig, altState.count, altState.hinted = nil, nil, false
-            -- Gildenwechsel in dieser Sitzung: die Gildenliste, die jetzt im
-            -- Spiel steht, kann noch die der alten Gilde sein (der eigene
-            -- Charakter steht auch darin). Sie merken und erst eine andere
-            -- Liste verwenden.
-            altState.staleRoster = altState.g and RosterFingerprint() or nil
-        end
+        -- andere Tabelle derselben Gilde (etwa: Realm kam spaeter dazu)
+        if altState.g ~= g then altState.sig, altState.count = nil, nil end
         altState.g = g
         altState.open = HasShortAlts(g)
     end
     return altState.open
+end
+
+-- Hoechstens so viele Pruefungen ueber den Timer, wenn die Gildenliste
+-- Luecken hat (danach erst wieder beim naechsten Ereignis)
+local ALT_GAP_TRIES = 5
+Database.ALT_GAP_TRIES = ALT_GAP_TRIES
+
+-- Nach einem Durchgang: verschwundene Zuordnungen ohne gleichwertigen
+-- vollen Eintrag? Rueckgabe: nil (alles gut) oder Menge der betroffenen
+-- Namen (Schluessel, Mains, aufgeloeste volle Namen).
+local function LostByResolve(before, now, resmap)
+    local affected, lost = {}, false
+    for k, v in pairs(before) do
+        if now[k] == nil then
+            local r = resmap[k]
+            local m = resmap[v] and resmap[v].full or v
+            local ok = r and now[r.full] ~= nil and ResolveMain(now, r.full) == ResolveMain(now, m)
+            if not ok then
+                lost = true
+                affected[k], affected[v] = true, true
+                if r then affected[r.full] = true end
+                affected[m] = true
+            end
+        end
+    end
+    return lost and affected or nil
+end
+
+-- Aufgeloeste, noch nicht gemeldete Zuordnungen, die noch so dastehen
+-- (sortiert). Core.lua gibt sie aus, auch spaeter beim naechsten Ereignis,
+-- falls eine Chat-Zeile gescheitert ist.
+function Database.PendingAltReports()
+    local list = {}
+    if next(altState.pendingReport) == nil then return list end
+    local g = altState.g
+    for id, e in pairs(altState.pendingReport) do
+        if g and g.alts and g.alts[e[1]] == e[2] then
+            table.insert(list, e)
+        else
+            altState.pendingReport[id] = nil
+        end
+    end
+    table.sort(list, function(x, y) return x[1] < y[1] end)
+    return list
+end
+
+-- Zuordnungen als im Chat gemeldet markieren (Core.lua, nach fehlerfreier
+-- Ausgabe der Zeile)
+function Database.MarkAltsReported(list)
+    for _, e in ipairs(list or {}) do
+        local id = e[1] .. "\n" .. e[2]
+        altState.reported[id] = true
+        altState.pendingReport[id] = nil
+    end
 end
 
 -- Kurznamen aufloesen (seit 1.5.1; Core.lua ruft das entprellt nach
@@ -1848,18 +1911,17 @@ end
 -- 1.5.0 schon umgestellt hat. Erst wenn die Gildenliste vollstaendig wirkt:
 --   - Mitgliederzahl > 0 und bei zwei aufeinanderfolgenden Pruefungen gleich,
 --   - jeder Eintrag 1 bis Mitgliederzahl liefert einen Namen,
---   - nach einem Gildenwechsel in dieser Sitzung: es ist nicht mehr die
---     Liste, die beim Wechsel im Spiel stand (die der alten Gilde).
 -- Sonst altState.waiting = true: Core.lua prueft nach kurzer Zeit erneut
--- (alte Liste nach Gildenwechsel: beim naechsten Ereignis).
+-- (bei Luecken hoechstens ALT_GAP_TRIES Mal, dann beim naechsten Ereignis).
+-- Nach einem Gildenwechsel in dieser Sitzung: gar nicht (ShortAltsOpen).
 -- Ein neuer Versuch nur, wenn sich Vorgaenge, Loot oder Gildenliste
 -- seitdem geaendert haben. Rueckgabe:
 --   1., 2. nicht eindeutige und nicht gefundene Kurznamen nach diesem
 --          Versuch (Endstand), nur beim ersten Hinweis dieser Sitzung und
 --          Gilde, sonst leer;
 --   3.     Liste der Zuordnungen, die dieser Versuch selbst von einem
---          Kurznamen auf volle Namen umgestellt hat ("Twink", "Main"), jede
---          nur einmal je Sitzung. Nichts davon geschieht still.
+--          Kurznamen auf volle Namen umgestellt hat ("Twink", "Main"), bis
+--          sie gemeldet ist (MarkAltsReported). Nichts davon geschieht still.
 -- Ohne Versuch: nil.
 function Database.ResolveShortAlts()
     altState.waiting = false
@@ -1891,27 +1953,53 @@ function Database.ResolveShortAlts()
         end
     end
     if gap then
-        altState.count = nil
-        altState.waiting = true
+        -- hoechstens ALT_GAP_TRIES Pruefungen ueber den Timer, danach erst
+        -- wieder beim naechsten Gildenlisten-Ereignis (Core.lua setzt
+        -- gapTries dann zurueck)
+        altState.gapTries = (altState.gapTries or 0) + 1
+        altState.waiting = altState.gapTries < ALT_GAP_TRIES
         return nil
     end
-    if altState.staleRoster then
-        -- nach einem Gildenwechsel: noch dieselbe Liste wie beim Wechsel?
-        if table.concat(roster, "\n") == altState.staleRoster then
-            altState.count = nil
-            return nil
-        end
-        altState.staleRoster = nil
-    end
+    altState.gapTries = 0
     altState.sig = sig
     altState.runs = altState.runs + 1
     local before = {}
     for alt, main in pairs(g.alts or {}) do before[alt] = main end
-    local class, changed, anyFull = ExpandShortAltNames(g, roster)
+    -- Ein Durchgang entfernt nie eine Zuordnung, ausser sie wird mit einer
+    -- gleichen (derselbe Twink, derselbe Main) zusammengelegt. Wuerde eine
+    -- Aufloesung einen Kreis bilden oder sonst Eintraege streichen
+    -- (NormalizeAlts), bleibt der Kurzname stehen und gilt als nicht
+    -- eindeutig; dann neu mit diesem Kurznamen gesperrt.
+    local block = {}
+    local class, changed, anyFull, resmap
+    for _ = 1, 20 do
+        g.alts = {}
+        for alt, main in pairs(before) do g.alts[alt] = main end
+        class, changed, anyFull, resmap = ExpandShortAltNames(g, roster, block)
+        if changed then NormalizeAlts(g) end
+        local affected = LostByResolve(before, g.alts, resmap)
+        if not affected then break end
+        local culprits = {}
+        -- erst die betroffenen Kurznamen (Twink- und Main-Seite), sonst alle
+        for pass = 1, 2 do
+            for name, r in pairs(resmap) do
+                if not block[name] and (pass == 2 or affected[name] or affected[r.full]) then
+                    culprits[#culprits + 1] = name
+                end
+            end
+            if #culprits > 0 then break end
+        end
+        if #culprits == 0 then
+            -- nichts mehr zu sperren: Zuordnungen unveraendert lassen
+            g.alts = before
+            changed = false
+            break
+        end
+        for _, name in ipairs(culprits) do block[name] = true end
+    end
     altState.changed = changed
     if changed then
-        -- wie bei der Umstellung: Zuordnungen ordnen, Uebersicht neu aufbauen
-        NormalizeAlts(g)
+        -- wie bei der Umstellung: Uebersicht neu aufbauen
         RebuildSummaries(g)
     end
     if not anyFull then
@@ -1923,18 +2011,15 @@ function Database.ResolveShortAlts()
     altState.g = g
     altState.open = HasShortAlts(g)
     -- Jede selbst vorgenommene Umstellung (neu oder geaendert gegenueber
-    -- vorher), einmal je Sitzung
-    local resolved = {}
+    -- vorher), einmal je Sitzung; als gemeldet gilt sie erst, wenn Core.lua
+    -- die Chat-Zeile ohne Fehler ausgegeben hat (MarkAltsReported)
     for alt, main in pairs(g.alts) do
         if before[alt] ~= main then
             local id = alt .. "\n" .. main
-            if not altState.reported[id] then
-                altState.reported[id] = true
-                table.insert(resolved, { alt, main })
-            end
+            if not altState.reported[id] then altState.pendingReport[id] = { alt, main } end
         end
     end
-    table.sort(resolved, function(x, y) return x[1] < y[1] end)
+    local resolved = Database.PendingAltReports()
     -- Endstand: nur Kurznamen, die nach diesem Versuch noch dastehen
     local ambiguous, missing, done = {}, {}, {}
     local function note(name)
@@ -2052,7 +2137,8 @@ function Database.OnLoad()
     end
     -- Kurznamen in den Twink-Zuordnungen in dieser Sitzung neu pruefen
     altState.g, altState.open, altState.sig, altState.count, altState.waiting = nil, nil, nil, nil, false
-    altState.reported, altState.staleRoster = {}, nil
+    altState.reported, altState.pendingReport, altState.gapTries = {}, {}, 0
+    altState.guildName, altState.switched = nil, false
     altState.ready = true
 
     if GrindkeepDB.pruneFromNextLogin then
