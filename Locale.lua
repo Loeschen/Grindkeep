@@ -611,8 +611,12 @@ local STRINGS = {
     },
     -- Frisch einlesen vor dem Webseiten-Export (seit 1.5.0)
     REFRESH_START = {
-        enUS = "Re-reading the guild bank (%d tab(s), at most %d seconds) …",
-        deDE = "Lese Gildenbank neu ein (%d Fach/Fächer, höchstens %d Sekunden) …",
+        enUS = "Re-reading the guild bank (%d tabs) … This usually takes only seconds; with a slow server it can take up to a few minutes.",
+        deDE = "Lese Gildenbank neu ein (%d Fächer) … Das dauert meist nur Sekunden; bei langsamem Server kann es bis zu einigen Minuten dauern.",
+    },
+    REFRESH_START_ONE = {
+        enUS = "Re-reading the guild bank (1 tab) … This usually takes only seconds; with a slow server it can take up to a few minutes.",
+        deDE = "Lese Gildenbank neu ein (1 Fach) … Das dauert meist nur Sekunden; bei langsamem Server kann es bis zu einigen Minuten dauern.",
     },
     REFRESH_PROGRESS = { enUS = "Re-reading the guild bank … %s", deDE = "Lese Gildenbank neu ein … %s" },
     PROGRESS_ITEMS = { enUS = "contents of tab %d of %d", deDE = "Inhalt Fach %d von %d" },
@@ -620,6 +624,7 @@ local STRINGS = {
     PROGRESS_MONEYLOG = { enUS = "money log", deDE = "Geld-Log" },
     PROGRESS_RETRY = { enUS = "retry: %s", deDE = "Wiederholung: %s" },
     PROGRESS_FINAL = { enUS = "final check", deDE = "letzter Abgleich" },
+    PROGRESS_RECONCILE = { enUS = "check of the tab contents", deDE = "Abgleich der Fächer" },
     WEB_FRESH_RECENT = {
         enUS = "Freshly read from the open guild bank (%d seconds ago, nothing changed since).",
         deDE = "Frisch aus der geöffneten Gildenbank gelesen (vor %d Sekunden, seitdem keine Änderung).",
@@ -656,6 +661,10 @@ local STRINGS = {
     WEB_STORED_AGE = {
         enUS = "Guild bank closed: data from %s ago - open the guild bank for current data.",
         deDE = "Gildenbank geschlossen: Stand von vor %s – für aktuelle Daten die Gildenbank öffnen.",
+    },
+    WEB_STORED_STALE = {
+        enUS = "Without slots (not freshly read at the last export): tab %s.",
+        deDE = "Ohne Plätze (beim letzten Export nicht frisch gelesen): Fach %s.",
     },
     WEB_STORED_NEVER = {
         enUS = "Guild bank closed and never read yet - open the guild bank for current data.",

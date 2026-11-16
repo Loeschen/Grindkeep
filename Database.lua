@@ -989,11 +989,14 @@ function Database.GetBankLayout()
     local n = tonumber(inv.tabCount) or 0
     local list, anyRead = {}, false
     for tab = 1, n do
-        local visible = inv.tabRead[tab] == true and type(inv.slots[tab]) == "table"
+        -- Ein Fach, das ein Export als nicht frisch gemeldet hat, bleibt ohne
+        -- Plaetze, bis es wieder frisch gelesen ist (tabStale, seit 1.5.0)
+        local stale = type(inv.tabStale) == "table" and inv.tabStale[tab] ~= nil
+        local visible = inv.tabRead[tab] == true and type(inv.slots[tab]) == "table" and not stale
         local names = type(inv.tabNamesAll) == "table" and inv.tabNamesAll or {}
         local entry = { tab = tab, name = names[tab] or "", visible = visible, slots = {} }
+        if inv.tabRead[tab] == true then anyRead = true end
         if visible then
-            anyRead = true
             for slot, s in pairs(inv.slots[tab]) do
                 local itemID = type(s) == "table" and tonumber(s[1]) or nil
                 local count = type(s) == "table" and tonumber(s[2]) or nil

@@ -630,8 +630,9 @@ test("Export bei offener Bank fragt neu an und enthaelt die Einzahlung (Gold und
     Stub.ResetQueries()
     SlashCmdList.GRINDKEEP("webseite alles")
     truthy(printedHas(Head("REFRESH_START")), "Meldung 'Lese Gildenbank neu ein'")
-    truthy(printedHas(string.format(T("REFRESH_START"), 2, math.ceil(Scanner.RefreshLimit(5)))),
-        "Meldung nennt Faecher und Zeitlimit")
+    truthy(printedHas(string.format(T("REFRESH_START"), 2)), "Meldung nennt die Faecher")
+    eq(printedLine(Head("REFRESH_START")):find(tostring(math.ceil(Scanner.RefreshLimit(5))), 1, true), nil,
+        "keine feste Hoechstzahl an Sekunden")
     eq(WindowCode(), nil, "noch kein Code vor den Antworten")
     truthy(#Stub.queries >= 1, "neue Abfrage gestellt")
     SettleIdle()
@@ -1558,7 +1559,7 @@ test("8 voll belegte Faecher: Export vollstaendig, Dauer, Zeitlimit je Fach", fu
         truthy(printedHas(T("WEB_FRESH_OK")), "frisch, kein Zeitlimit bei " .. lat)
         eq(#Stub.queries, 17, "17 Abfragen (8 x Inhalt, 8 x Log, Geld-Log)")
         truthy(dt < Scanner.RefreshLimit(17), "unter dem Gesamtlimit")
-        truthy(printedHas(string.format(T("REFRESH_START"), 8, math.ceil(Scanner.RefreshLimit(17)))), "Startmeldung mit 8 Faechern")
+        truthy(printedHas(string.format(T("REFRESH_START"), 8)), "Startmeldung mit 8 Faechern")
         if lat > 0 then
             truthy(printedHas(string.format(T("REFRESH_PROGRESS"), string.format(T("PROGRESS_LOG"), 1, 8)))
                 or printedHas(string.format(T("REFRESH_PROGRESS"), "")), "Fortschritt im Chat")
@@ -1596,10 +1597,13 @@ test("Export waehrend der Bankprobe wartet und liest danach ein", function()
 end)
 
 test("8 Faecher: Gesamtlimit wird je Fach bemessen", function()
-    eq(Scanner.RefreshLimit(3), Scanner.REFRESH_BASE + 3 * Scanner.STEP_BUDGET, "1 Fach")
-    eq(Scanner.RefreshLimit(17), Scanner.REFRESH_BASE + 17 * Scanner.STEP_BUDGET, "8 Faecher")
+    local per = Scanner.TIMEOUT_SECONDS + Scanner.LATE_WINDOW + Scanner.SETTLE_SECONDS
+    eq(Scanner.STEP_BUDGET, per, "je Abfrage Limit, Nachfenster und Ruhe")
+    eq(Scanner.RefreshLimit(3), Scanner.REFRESH_BASE + Scanner.RECONCILE_BUDGET + 3 * per, "1 Fach")
+    eq(Scanner.RefreshLimit(17), Scanner.REFRESH_BASE + Scanner.RECONCILE_BUDGET + 17 * per, "8 Faecher")
     truthy(Scanner.RefreshLimit(17) > Scanner.RefreshLimit(3), "mehr Faecher, mehr Zeit")
 end)
+
 
 test("8 Faecher: Diagnose /gkeep bankprobe passt in wenige Zeilen", function()
     Server({ lat = 0.2 })
@@ -1916,9 +1920,37 @@ test("Bank in der Log-Phase geschlossen: Faecher mit gelesenem Inhalt bleiben si
     end)
 end)
 
+test("Einzahlung nach dem Abgleich der Faecher, Bank gleich zu: neuer Platz oder sichtbar=0", function()
+    -- Abgleich (a) ist gelaufen, die Logs laufen; dann eine Einzahlung in
+    -- Fach 1 und 0,1 s spaeter Bank zu: der gespeicherte Abgleich gilt nicht mehr
+    for _, lat in ipairs({ 0.2, 1.0 }) do
+        Server({ lat = lat, cache = true })
+        OpenBank()
+        HideWindow()
+        Stub.printed = {}
+        Stub.ResetQueries()
+        SlashCmdList.GRINDKEEP("webseite alles")
+        while qcount("log") < 1 do Stub.Advance(0.05) end
+        DepositItem(1, 61, 2840, 7)
+        Stub.Advance(0.1)
+        CloseBank()
+        Stub.Advance(0.1)
+        local rows = rowsOf(decodeCode(WindowCode()))
+        local f = prow(rows, "F")[1]
+        truthy(f[4] == "0" or hasRow(rows, "P", "1", "61", "2840", "7"),
+            "Fach 1: neuer Platz oder sichtbar=0 bei " .. lat .. " s: " .. table.concat(f, " "))
+        eq(f[4], "0", "Fach 1 sichtbar=0 (Abgleich nach der Einzahlung fehlt) bei " .. lat)
+        Stub.bank.slots[1][61] = nil
+        Server()
+        Stub.Advance(1)
+    end
+end)
+
 test("Platz ohne ItemID beim Export: Fach ehrlich unvollstaendig und im Hinweis genannt", function()
     Server({ lat = 0.2, cache = true })
     OpenBank()
+    local first = Stub.bank.slots[2][1]
+    local countBefore = DB.GetInventoryCount(first.id)
     local savedLink = GetGuildBankItemLink
     GetGuildBankItemLink = function(tab, slot)
         if tab == 2 and slot == 1 then return nil end
@@ -1929,6 +1961,10 @@ test("Platz ohne ItemID beim Export: Fach ehrlich unvollstaendig und im Hinweis 
     SlashCmdList.GRINDKEEP("webseite alles")
     UntilCode()
     GetGuildBankItemLink = savedLink
+    -- Bestand dieses Fachs bleibt der zuletzt gespeicherte (der Stapel faellt nicht weg)
+    eq(DB.GetInventoryCount(first.id), countBefore, "Bestand mit dem Stapel ohne ItemID")
+    local rowsS = rowsOf(decodeCode(WindowCode()))
+    truthy(hasRow(rowsS, "S", tostring(first.id), (C_Item.GetItemInfo(first.id)), tostring(countBefore)), "S-Zeile mit dem gespeicherten Bestand")
     eq(printedCount(T("WEB_FRESH_OK")), 0, "nicht 'frisch'")
     local note = freshNote() or ""
     truthy(missingOf(note)[string.format(T("REFRESH_PART_TABSLOTS"), 2)], "Plaetze von Fach 2 genannt: " .. note)
@@ -2116,6 +2152,173 @@ test("Keine Rueckkopplung: Abfragen ueber 300 s bei 1 bis 8 Faechern und jedem S
     end
 end)
 
+test("Fremdes Inhalts-Ereignis waehrend der Inhalts-Abfrage: nie alte Plaetze als frisch", function()
+    -- Vorher aendert ein anderer jedes Fach auf dem Server (Client weiss nichts).
+    -- Waehrend der Inhalts-Abfrage des letzten Fachs kommt ein fremdes
+    -- GUILDBANKBAGSLOTS_CHANGED (Ereignis, Einzahlung oder Klick im Spiel).
+    -- Ergebnis: neue Plaetze oder sichtbar=0, nie alte Plaetze mit sichtbar=1.
+    local base, runs, visibleAfterLog = 800, 0, 0
+    for _, n in ipairs({ 1, 2, 8 }) do
+        WithTabs(n, 3, function()
+            for _, lat in ipairs({ 0.2, 1.0, 2.5 }) do
+                for _, stoer in ipairs({ "none", "bagevt", "deposit", "userclick" }) do
+                    for _, schluss in ipairs({ "log", 4, 8, 15, "offen", "limit" }) do
+                        runs = runs + 1
+                        base = base + 10
+                        local label = string.format("%d Faecher, %.1f s, %s, Schluss %s", n, lat, stoer, tostring(schluss))
+                        Server({ lat = lat, cache = true })
+                        OpenBank()
+                        Server({ lat = lat, cache = true })
+                        ServerChangesAllTabs(n, base)
+                        HideWindow()
+                        Stub.printed = {}
+                        Stub.ResetQueries()
+                        local storm = false
+                        local function tick()
+                            if not storm then return end
+                            Stub.Fire("GUILDBANKLOG_UPDATE")
+                            C_Timer.After(0.1, tick)
+                        end
+                        local t0 = Stub.clock
+                        SlashCmdList.GRINDKEEP("webseite alles")
+                        if schluss == "limit" then storm = true; tick() end -- Ende am Gesamtlimit
+                        local fired, closed, sentLast = false, false, nil
+                        while not WindowCode() and Stub.clock - t0 < 300 do
+                            Stub.Advance(0.05)
+                            for _, q in ipairs(Stub.queries) do
+                                if not sentLast and q.kind == "tab" and q.tab == n and not q.user then sentLast = q.at end
+                            end
+                            if sentLast and not fired and Stub.clock >= sentLast + 0.2 then
+                                fired = true
+                                if stoer == "bagevt" then Stub.Fire("GUILDBANKBAGSLOTS_CHANGED")
+                                elseif stoer == "deposit" then DepositItem(1, 60, 2840, 7)
+                                elseif stoer == "userclick" then QueryGuildBankTab(1); Stub.queries[#Stub.queries].user = true end
+                            end
+                            if not closed and schluss == "log" and qcount("log") > 0 then CloseBank(); closed = true end
+                            if not closed and type(schluss) == "number" and Stub.clock - t0 >= schluss then CloseBank(); closed = true end
+                        end
+                        storm = false
+                        local rows = rowsOf(decodeCode(WindowCode()))
+                        for t = 1, n do
+                            local f = prow(rows, "F")[t]
+                            if f[4] == "1" then
+                                truthy(hasRow(rows, "P", tostring(t), "1", "4306", tostring(base + t)),
+                                    "Fach " .. t .. " sichtbar nur mit neuen Plaetzen: " .. label)
+                            else
+                                eq(f[5], "0", "Fach " .. t .. " sichtbar=0 ohne Plaetze: " .. label)
+                                truthy(missingOf(freshNote())[string.format(T("REFRESH_PART_TABITEMS"), t)]
+                                    or missingOf(freshNote())[string.format(T("REFRESH_PART_TAB"), t)],
+                                    "Fach " .. t .. " im Hinweis genannt: " .. label)
+                            end
+                        end
+                        -- Bank erst in der Log-Phase zu (nach dem Abgleich): Faecher bleiben sichtbar
+                        if schluss == "log" and stoer == "none" then
+                            for t = 1, n do eq(prow(rows, "F")[t][4], "1", "Log-Phase, Fach " .. t .. ": " .. label) end
+                            visibleAfterLog = visibleAfterLog + 1
+                        end
+                        CloseBank()
+                        Stub.bank.slots[1][60] = nil
+                        Server()
+                        Stub.Advance(Scanner.FRESH_REUSE_SECONDS + 1)
+                    end
+                end
+            end
+        end)
+    end
+    truthy(runs == 216 and visibleAfterLog == 9, "alle Varianten: " .. runs .. "/" .. visibleAfterLog)
+end)
+
+test("Nicht frisch gemeldetes Fach bleibt bei geschlossener Bank ohne Plaetze, bis es wieder frisch ist", function()
+    WithTabs(3, 4, function()
+        Server({ lat = 0.2, cache = true })
+        OpenBank()
+        Stub.now = Stub.now + 1800
+        Server({ lat = 0.2, cache = true, drop = function(q) return q.kind == "tab" and q.tab == 2 end })
+        Stub.bank.slots[2][1] = { id = 4306, count = 20 }
+        HideWindow()
+        Stub.printed = {}
+        SlashCmdList.GRINDKEEP("webseite alles")
+        UntilCode()
+        eq(prow(rowsOf(decodeCode(WindowCode())), "F")[2][4], "0", "offen: Fach 2 sichtbar=0")
+        CloseBank()
+        Stub.now = Stub.now + 60
+        HideWindow()
+        Stub.printed = {}
+        SlashCmdList.GRINDKEEP("webseite alles")
+        local rows = rowsOf(decodeCode(WindowCode()))
+        eq(table.concat(prow(rows, "F")[2], "\t"), "F\t2\tFach 2\t0\t0", "zu: Fach 2 weiter ohne Plaetze")
+        for _, r in ipairs(prow(rows, "P")) do truthy(r[2] ~= "2", "keine alten Plaetze in Fach 2") end
+        eq(prow(rows, "F")[1][4], "1", "Fach 1 sichtbar")
+        local note = printedLine(Head("WEB_STORED_AGE")) or ""
+        truthy(note:find(string.format(T("WEB_STORED_STALE"), "2"), 1, true), "Hinweis nennt Fach 2: " .. note)
+        truthy(note:find(string.format(T("WEB_STORED_AGE"), T("WEB_AGE_MINUTE")), 1, true), "Alter des aeltesten Fachinhalts: " .. note)
+        -- wieder frisch gelesen: Plaetze zurueck, auch bei geschlossener Bank
+        Server({ lat = 0.2, cache = true })
+        OpenBank()
+        CloseBank()
+        HideWindow()
+        Stub.printed = {}
+        SlashCmdList.GRINDKEEP("webseite alles")
+        rows = rowsOf(decodeCode(WindowCode()))
+        eq(prow(rows, "F")[2][4], "1", "nach frischem Lesen wieder sichtbar")
+        truthy(hasRow(rows, "P", "2", "1", "4306", "20"), "mit den neuen Plaetzen")
+        eq(printedHas(Head("WEB_STORED_STALE")), false, "kein Hinweis mehr")
+    end)
+end)
+
+test("Gesamtlimit: Antworten bis 6,9 s (im Nachfenster) lassen den Export frisch enden", function()
+    local cases = { { 8, 6.2 }, { 8, 6.6 }, { 8, 6.9 }, { 1, 6.9 } }
+    for _, c in ipairs(cases) do
+        local n, lat = c[1], c[2]
+        WithTabs(n, 3, function()
+            Server({ lat = 0.2 })
+            OpenBank()
+            Server({ lat = lat })
+            HideWindow()
+            Stub.printed = {}
+            Stub.ResetQueries()
+            SlashCmdList.GRINDKEEP("webseite alles")
+            local dt = UntilCode(400)
+            truthy(printedHas(T("WEB_FRESH_OK")), n .. " Faecher bei " .. lat .. " s frisch (" .. dt .. " s): " .. tostring(freshNote()))
+            truthy(dt < Scanner.RefreshLimit(2 * n + 1), "unter dem Gesamtlimit")
+            eq(#Stub.queries, 2 * n + 1, "keine Wiederholung noetig")
+        end)
+    end
+end)
+
+test("Zweiter Export nach einem am Gesamtlimit beendeten Export liest neu ein", function()
+    Server({ lat = 0.2, cache = true })
+    OpenBank()
+    HideWindow()
+    Stub.printed = {}
+    local storm = true
+    local function tick()
+        if not storm then return end
+        Stub.Fire("GUILDBANKLOG_UPDATE")
+        C_Timer.After(0.1, tick)
+    end
+    SlashCmdList.GRINDKEEP("webseite alles")
+    tick() -- endlose Log-Ereignisse: der erste Export endet am Gesamtlimit
+    UntilCode(200)
+    truthy(Scanner.IsBusy(), "Lauf des ersten Exports laeuft noch")
+    Stub.Advance(0.5)
+    Stub.bank.slots[2][74] = { id = 12360, count = 9 } -- neu, nur auf dem Server
+    HideWindow()
+    Stub.printed = {}
+    Stub.ResetQueries()
+    SlashCmdList.GRINDKEEP("webseite alles")
+    Stub.Advance(0.5)
+    storm = false
+    UntilCode(200)
+    truthy(#Stub.queries >= fullScanQueries(), "neu angefragt: " .. #Stub.queries)
+    truthy(printedHas(T("WEB_FRESH_OK")), "zweiter Export frisch: " .. tostring(freshNote()))
+    truthy(hasRow(rowsOf(decodeCode(WindowCode())), "P", "2", "74", "12360", "9"), "mit dem neuen Inhalt")
+    Stub.bank.slots[2][74] = nil
+    CloseBank()
+    Server()
+    Stub.Advance(1)
+end)
+
 test("Chat-Ausgaben der neuen Ablaeufe enthalten kein loses |", function()
     -- Alle bisher gesammelten Ausgaben dieses Teils plus Hilfe und Fehlerfaelle
     SlashCmdList.GRINDKEEP("?")
@@ -2129,7 +2332,8 @@ test("Chat-Ausgaben der neuen Ablaeufe enthalten kein loses |", function()
         CORE_PROBE_KEEP = 1, CORE_PROBE_KEEP_EMPTY = 1, CORE_PROBE_CLOSED = 1, CORE_PROBE_EVENTS = 1,
         CORE_PROBE_SLOT = 1, CORE_PROBE_VIEW = 1, CORE_PROBE_LATE = 1, CORE_PROBE_NONE = 1,
         CORE_PROBE_WAIT = 1, CORE_PROBE_WAIT_TIMEOUT = 1, CORE_PROBE_RUNNING = 1, CORE_NO_ANSWER = 1,
-        REFRESH_PART_TABSLOTS = 1, PROGRESS_RETRY = 1, WEB_FRESH_TIMEOUT = 1 }) do
+        REFRESH_PART_TABSLOTS = 1, PROGRESS_RETRY = 1, WEB_FRESH_TIMEOUT = 1, REFRESH_START_ONE = 1,
+        PROGRESS_RECONCILE = 1, WEB_STORED_STALE = 1 }) do
         truthy(T(key) ~= key and not T(key):find("|", 1, true), "Text " .. key)
     end
 end)

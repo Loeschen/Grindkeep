@@ -335,7 +335,10 @@ function WebExport.StatusNote(result)
         local S = _G.GrindkeepScanner
         local age = S and S.StoredAge and S.StoredAge()
         if not age then return L["WEB_STORED_NEVER"] end
-        return string.format(L["WEB_STORED_AGE"], AgeText(age))
+        local note = string.format(L["WEB_STORED_AGE"], AgeText(age))
+        local stale = S and S.StaleTabList and S.StaleTabList() or {}
+        if #stale > 0 then note = note .. " " .. string.format(L["WEB_STORED_STALE"], table.concat(stale, ", ")) end
+        return note
     end
     if result.complete and result.reason == "recent" then
         return string.format(L["WEB_FRESH_RECENT"], tonumber(result.age) or 0)
