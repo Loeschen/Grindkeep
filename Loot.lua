@@ -23,7 +23,7 @@
     Um NICHT den deutschen/englischen Chat-Text hart zu verdrahten,
     werden Blizzards eigene lokalisierte Format-Strings (LOOT_ITEM,
     LOOT_ITEM_SELF, ...) in ein Lua-Suchmuster uebersetzt (siehe
-    BuildPattern) - dieselbe, seit Jahren von Loot-/DKP-Addons genutzte
+    Texte.lua) - dieselbe, seit Jahren von Loot-/DKP-Addons genutzte
     Technik. EHRLICHER HINWEIS: Chat-Text-Parsing ist inhaerent etwas
     fragil (Formatierungen koennen sich mit Patches aendern); tritt hier
     ein Fehler auf, wird er im Chat ausgegeben statt das Addon abstuerzen
@@ -52,6 +52,7 @@
 ]]
 
 local DB = _G.GrindkeepDatabase
+local Texte = _G.GrindkeepTexte
 local L = _G.GrindkeepLocale
 
 local function Print(msg)
@@ -89,30 +90,11 @@ local function ItemIdFromLink(itemLink)
 end
 
 -- ============================================================
--- Chat-Format-Strings -> Lua-Suchmuster
+-- Beutemeldungen lesen
 -- ============================================================
--- Wandelt einen Blizzard-Formatstring wie "%s receives loot: %s."
--- in ein Lua-Suchmuster mit Captures um: alle magischen Zeichen bis
--- auf %s/%d werden escaped, %s wird zu (.-) und %d zu (%d+). Dieselbe
--- Technik wird von etablierten Loot-/DKP-Addons genutzt, um Chat-
--- Nachrichten sprachunabhaengig auszuwerten statt den Text fest zu
--- verdrahten.
-local function BuildPattern(fmt)
-    if not fmt or fmt == "" then return nil end
-    local out = fmt:gsub("%%%%", "\1") -- literales %% (falls vorhanden) zwischenparken
-    out = out:gsub("([%^%$%(%)%.%[%]%*%+%-%?])", "%%%1")
-    out = out:gsub("%%s", "(.-)")
-    out = out:gsub("%%d", "(%%d+)")
-    out = out:gsub("\1", "%%%%")
-    return "^" .. out .. "$"
-end
-
--- Reihenfolge wichtig: die spezifischeren "_MULTIPLE"-Varianten (mit
--- Stueckzahl) muessen VOR den einfachen Varianten geprueft werden.
-local PAT_SELF_MULTIPLE  = BuildPattern(LOOT_ITEM_SELF_MULTIPLE)
-local PAT_SELF_SINGLE    = BuildPattern(LOOT_ITEM_SELF)
-local PAT_OTHER_MULTIPLE = BuildPattern(LOOT_ITEM_MULTIPLE)
-local PAT_OTHER_SINGLE   = BuildPattern(LOOT_ITEM)
+-- Blizzards eigene Texte werden zurueckgelesen (Texte.lua), so klappt es in
+-- jeder Sprache. Reihenfolge wichtig: die spezifischeren "_MULTIPLE"-
+-- Varianten (mit Stueckzahl) muessen VOR den einfachen geprueft werden.
 -- BEWUSST NICHT erfasst: LOOT_ITEM_PUSHED_SELF ("Ihr erhaltet
 -- Gegenstand: ..."). Diese Meldung kommt auch fuer Questbelohnungen,
 -- Haendlerkaeufe und Hergestelltes und wuerde sie als Raid-Beute
@@ -120,22 +102,15 @@ local PAT_OTHER_SINGLE   = BuildPattern(LOOT_ITEM)
 
 -- Rueckgabe bei Treffer: recipient, itemLink, count - sonst nil.
 local function TryMatch(message)
-    if PAT_SELF_MULTIPLE then
-        local itemLink, count = message:match(PAT_SELF_MULTIPLE)
-        if itemLink then return UnitName("player"), itemLink, tonumber(count) or 1 end
-    end
-    if PAT_SELF_SINGLE then
-        local itemLink = message:match(PAT_SELF_SINGLE)
-        if itemLink then return UnitName("player"), itemLink, 1 end
-    end
-    if PAT_OTHER_MULTIPLE then
-        local player, itemLink, count = message:match(PAT_OTHER_MULTIPLE)
-        if player and itemLink then return player, itemLink, tonumber(count) or 1 end
-    end
-    if PAT_OTHER_SINGLE then
-        local player, itemLink = message:match(PAT_OTHER_SINGLE)
-        if player and itemLink then return player, itemLink, 1 end
-    end
+    local itemLink, count = Texte.Read("LOOT_ITEM_SELF_MULTIPLE", message)
+    if itemLink then return UnitName("player"), itemLink, tonumber(count) or 1 end
+    itemLink = Texte.Read("LOOT_ITEM_SELF", message)
+    if itemLink then return UnitName("player"), itemLink, 1 end
+    local player
+    player, itemLink, count = Texte.Read("LOOT_ITEM_MULTIPLE", message)
+    if player and itemLink then return player, itemLink, tonumber(count) or 1 end
+    player, itemLink = Texte.Read("LOOT_ITEM", message)
+    if player and itemLink then return player, itemLink, 1 end
     return nil
 end
 
@@ -144,9 +119,11 @@ end
 -- ============================================================
 local LOOT_DEDUP_SECONDS = 180
 
-local function BaseName(name)
-    if type(name) ~= "string" then return "" end
-    return name:match("^([^-]+)") or name
+-- Empfaenger vergleichen (seit 1.4.2 mit Nachnamen, siehe Names.lua):
+-- "Anna Meier-Schulz" und "Anna Krause" sind zwei Personen; "Anna" allein
+-- (Meldung ohne Nachnamen) passt zu einem vollen Namen mit diesem Vornamen.
+local function SameRecipient(a, b)
+    return (_G.GrindkeepNames.Same(a, b))
 end
 
 local function SameItem(a, b)
@@ -167,7 +144,7 @@ local function ShouldAdd(record, isRemote)
     for i = #g.loot, 1, -1 do
         local e = g.loot[i]
         if (isRemote or e.reportedBy ~= nil) and SameItem(e, record)
-            and BaseName(e.recipient) == BaseName(record.recipient)
+            and SameRecipient(e.recipient, record.recipient)
             and (e.count or 1) == (record.count or 1)
             and math.abs((e.ts or 0) - ts) <= LOOT_DEDUP_SECONDS then
             return false

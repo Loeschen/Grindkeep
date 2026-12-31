@@ -71,6 +71,7 @@
 ]]
 
 local DB = _G.GrindkeepDatabase
+local Texte = _G.GrindkeepTexte
 local L = _G.GrindkeepLocale
 local Theme = _G.GrindkeepTheme
 
@@ -191,15 +192,14 @@ local function ReadRoster()
         for i = 1, num do
             local fullName, _, _, _, _, _, _, _, _, _, classFileName = GetGuildRosterInfo(i)
             if fullName then
-                local shortName = fullName:match("^([^-]+)") or fullName
-                rosterClassByName[shortName] = classFileName
+                rosterClassByName[DB.NameKey(fullName)] = classFileName
             end
         end
     end)
 end
 
 local function ClassColor(name)
-    local class = rosterClassByName[name]
+    local class = rosterClassByName[DB.NameKey(name)]
     local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
     if c then return c.r, c.g, c.b end
     return 0.8, 0.8, 0.8
@@ -296,7 +296,7 @@ local function ShowPlayerContextMenu(playerName, ownerRegion)
         end)
 
         local g = DB.GetGuildData()
-        if g and g.alts[playerName] then
+        if g and g.alts[DB.NameKey(playerName)] then
             rootDescription:CreateButton(L["UI_CTX_UNASSIGN_TWINK"], function()
                 if DB.ClearAlt(playerName) then
                     print("|cff2ecc71[Grindkeep]|r " .. string.format(L["CORE_ALT_CLEARED"], playerName))
@@ -394,10 +394,12 @@ end
 -- Den frueheren gruen-roten Balken gibt es nicht mehr: er war ohne
 -- Beschriftung nicht zu verstehen. Stattdessen stehen die Zahlen da.
 -- ============================================================
-local DEFAULT_WIDTH, DEFAULT_HEIGHT = 820, 540
-local MIN_WIDTH, MIN_HEIGHT = 660, 400
+local DEFAULT_WIDTH, DEFAULT_HEIGHT = 960, 540
+local MIN_WIDTH, MIN_HEIGHT = 960, 400 -- schmaler wird es mit Seitenleiste zu eng
 local MAX_WIDTH, MAX_HEIGHT = 1600, 1000
-local HEADER_HEIGHT, TABBAR_HEIGHT, SUBBAR_HEIGHT = 34, 28, 28
+local RAIL_WIDTH = 172      -- Seitenleiste (seit 1.12.0)
+local ApplyLayout           -- Vorwaertsdeklaration
+local HEADER_HEIGHT, SUBBAR_HEIGHT = 34, 28
 local CARD_HEIGHT = 58
 local GAP = 8
 local MEMBER_ROW_HEIGHT = 40
@@ -430,14 +432,13 @@ local function MoneyShort(copper)
     copper = math.abs(math.floor(copper or 0))
     if copper == 0 then return "0" .. GOLD_ICON end
     if copper >= 10000 then return Thousands(math.floor(copper / 10000)) .. GOLD_ICON end
-    if GetCoinTextureString then return GetCoinTextureString(copper) end
-    return tostring(copper) .. "c"
+    return _G.GrindkeepMoney.Text(copper)
 end
 
+-- Genauer Betrag mit Gold, Silber und Kupfer (Liste "Letzte Vorgaenge",
+-- Tooltips der Kacheln). Gemeinsames Format aus Locale.lua (seit 1.8.1).
 local function MoneyExact(copper)
-    copper = math.abs(math.floor(copper or 0))
-    if GetCoinTextureString then return GetCoinTextureString(copper) end
-    return tostring(copper) .. "c"
+    return _G.GrindkeepMoney.Text(copper)
 end
 
 local function SignedMoney(copper)
@@ -473,6 +474,7 @@ local isMinimized = false
 -- Groesse per Shift + linke Maustaste ziehen (an jeder Stelle des
 -- Fensters); ohne Shift wird verschoben. Die Groesse wird gespeichert.
 MainFrame:SetResizable(true)
+MainFrame:SetClampedToScreen(true) -- ein breiter gewordenes Fenster darf nicht aus dem Bild ragen
 if MainFrame.SetResizeBounds then
     MainFrame:SetResizeBounds(MIN_WIDTH, MIN_HEIGHT, MAX_WIDTH, MAX_HEIGHT)
 else
@@ -480,10 +482,32 @@ else
     if MainFrame.SetMaxResize then MainFrame:SetMaxResize(MAX_WIDTH, MAX_HEIGHT) end
 end
 
+-- Das Fenster muss auf den Bildschirm passen (seit 1.14.0): nicht groesser
+-- als der Bildschirm und, wenn selbst die Mindestgroesse zu gross ist, im
+-- Ganzen verkleinert statt abgeschnitten.
+local function FitScreen()
+    local sw, sh = tonumber(UIParent:GetWidth()) or 0, tonumber(UIParent:GetHeight()) or 0
+    if sw < 200 or sh < 200 then return end -- Groesse noch nicht bekannt
+    MainFrame:SetScale(math.min(1, sw / MIN_WIDTH, sh / MIN_HEIGHT))
+    local maxW = math.max(MIN_WIDTH, math.min(MAX_WIDTH, math.floor(sw)))
+    local maxH = math.max(MIN_HEIGHT, math.min(MAX_HEIGHT, math.floor(sh)))
+    if MainFrame.SetResizeBounds then
+        MainFrame:SetResizeBounds(MIN_WIDTH, MIN_HEIGHT, maxW, maxH)
+    elseif MainFrame.SetMaxResize then
+        MainFrame:SetMaxResize(maxW, maxH)
+    end
+    if (tonumber(MainFrame:GetWidth()) or 0) > maxW then MainFrame:SetWidth(maxW) end
+    if (tonumber(MainFrame:GetHeight()) or 0) > maxH then MainFrame:SetHeight(maxH) end
+end
+
 local function SaveWindowSize()
     if isMinimized then return end
     local w, h = MainFrame:GetWidth(), MainFrame:GetHeight()
     if not w or not h then return end
+    -- Nie eine zusammengeklappte Hoehe speichern (1.6.0): Das Spiel merkt
+    -- sich Groesse und Lage verschobener Fenster selbst und konnte so die
+    -- eingeklappte Hoehe (60) zurueckbringen; die wurde dann gespeichert.
+    if h < MIN_HEIGHT or w < MIN_WIDTH then return end
     EXPANDED_HEIGHT = h
     if DB and DB.SetSetting then
         DB.SetSetting("windowWidth", math.floor(w + 0.5))
@@ -610,17 +634,7 @@ local function MakeSegments(parent, entries, onSelect)
     holder:SetWidth(total)
     function holder:SetActive(key)
         for k, b in pairs(self.buttons) do
-            local seg = Theme.Current().roles.segment
-            b:SetBackdrop(seg.backdrop)
-            if k == key then
-                b:SetBackdropColor(unpack(Theme.Color("accentFill")))
-                b:SetBackdropBorderColor(unpack(Theme.Color("accent")))
-                b.label:SetTextColor(unpack(Theme.Color("accent")))
-            else
-                b:SetBackdropColor(unpack(seg.bg))
-                b:SetBackdropBorderColor(unpack(seg.border))
-                b.label:SetTextColor(unpack(Theme.Color("textMid")))
-            end
+            Theme.StyleSegment(b, b.label, k == key)
         end
         self.active = key
     end
@@ -656,7 +670,7 @@ closeBtn:SetPoint("RIGHT", 0, 0)
 closeBtn:SetScript("OnClick", function() MainFrame:Hide() end)
 Theme.SkinClose(closeBtn)
 
-local tabBar, subBar, content, watermark -- unten angelegt, vom Minimieren gebraucht
+local subBar, content, watermark -- unten angelegt, vom Minimieren gebraucht
 
 local minimizeBtn = CreateFrame("Button", nil, header)
 minimizeBtn:SetSize(20, 20)
@@ -667,15 +681,17 @@ minimizeLabel:SetText("-")
 Theme.TextColor(minimizeLabel, "textMid")
 minimizeBtn:SetScript("OnClick", function()
     isMinimized = not isMinimized
-    for _, f in ipairs({ tabBar, subBar, content }) do f:SetShown(not isMinimized) end
+    for _, f in ipairs({ subBar, content }) do f:SetShown(not isMinimized) end
     watermark:SetShown(not isMinimized)
     if isMinimized then
         MainFrame:SetHeight(HEADER_HEIGHT + EDGE * 2)
         minimizeLabel:SetText("+")
     else
-        MainFrame:SetHeight(EXPANDED_HEIGHT)
+        MainFrame:SetHeight(math.max(MIN_HEIGHT, EXPANDED_HEIGHT or DEFAULT_HEIGHT))
+        FitScreen()
         minimizeLabel:SetText("-")
     end
+    if ApplyLayout then ApplyLayout() end
 end)
 
 local helpBtn = CreateFrame("Button", nil, header, "UIPanelButtonTemplate")
@@ -688,7 +704,7 @@ end)
 SimpleTooltip(helpBtn, function() return L["HELP_BUTTON_TOOLTIP"] end)
 Theme.SkinButton(helpBtn)
 
--- ---------- Zahnrad: Design, Akzentfarbe, Optionen ----------
+-- ---------- Zahnrad: Akzentfarbe, Optionen ----------
 local gearBtn = CreateFrame("Button", nil, header)
 gearBtn:SetSize(22, 22)
 gearBtn:SetPoint("RIGHT", helpBtn, "LEFT", -6, 0)
@@ -722,21 +738,11 @@ end
 
 gearBtn:SetScript("OnClick", function(self)
     if not (MenuUtil and MenuUtil.CreateContextMenu) then
-        -- Ohne Menue-System: Design der Reihe nach durchschalten
-        local list, cur = Theme.List, Theme.Key()
-        for i, k in ipairs(list) do
-            if k == cur then Theme.Set(list[i % #list + 1]) break end
-        end
-        print("|cff2ecc71[Grindkeep]|r " .. string.format(L["THEME_SET"], L[Theme.Current().label]))
+        -- Ohne Menue-System: gleich die Optionen, dort steht auch die Akzentfarbe
+        OpenAllOptions()
         return
     end
     MenuUtil.CreateContextMenu(self, function(_, root)
-        root:CreateTitle(L["MENU_DESIGN"])
-        for _, key in ipairs(Theme.List) do
-            root:CreateRadio(L[Theme.Defs[key].label],
-                function() return Theme.Key() == key end,
-                function() Theme.Set(key) end)
-        end
         local accent = root:CreateButton(L["MENU_ACCENT"])
         for _, a in ipairs(Theme.Accents) do
             accent:CreateRadio(L[a.label],
@@ -750,6 +756,9 @@ gearBtn:SetScript("OnClick", function(self)
                 _G.GrindkeepExportUI.Show(kinds[_G.GrindkeepUI.ActiveTab()])
             end
         end)
+        root:CreateButton(L["MENU_EXPORT_WEB"], function()
+            if _G.GrindkeepExportUI then _G.GrindkeepExportUI.Show(nil, "web") end
+        end)
         root:CreateButton(L["MENU_ALL_OPTIONS"], OpenAllOptions)
         root:CreateButton(L["MENU_HELP"], function()
             if _G.GrindkeepHelpUI then _G.GrindkeepHelpUI.Toggle() end
@@ -761,18 +770,7 @@ guildText:SetPoint("RIGHT", gearBtn, "LEFT", -12, 0)
 guildText:SetJustifyH("LEFT")
 guildText:SetWordWrap(false)
 
--- ---------- Reiterzeile ----------
-tabBar = CreateFrame("Frame", nil, MainFrame)
-tabBar:SetHeight(TABBAR_HEIGHT)
-tabBar:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
-tabBar:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, -2)
-
-local tabLine = tabBar:CreateTexture(nil, "ARTWORK")
-Theme.Tint(tabLine, "line")
-tabLine:SetHeight(1)
-tabLine:SetPoint("BOTTOMLEFT")
-tabLine:SetPoint("BOTTOMRIGHT")
-
+-- ---------- Seiten ----------
 local TABS = {
     { key = "overview", label = L["UI_TAB_OVERVIEW"] },
     { key = "members",  label = L["UI_TAB_MEMBERS"] },
@@ -780,63 +778,244 @@ local TABS = {
     { key = "stock",    label = L["UI_TAB_STOCK"],        module = "GrindkeepStockUI" },
     { key = "collect",  label = L["UI_TAB_COLLECT"],      module = "GrindkeepCollectUI" },
     { key = "loot",     label = L["UI_TAB_LOOT"],         module = "GrindkeepLootUI" },
+    { key = "kasse",    label = L["UI_TAB_KASSE"],        module = "GrindkeepKasseUI" }, -- seit 1.6.0
+    { key = "stats",    label = L["UI_TAB_STATS"],        module = "GrindkeepStatsUI" }, -- seit 1.10.0
+    { key = "pvp",      label = L["UI_TAB_PVP"],          module = "GrindkeepPvPUI", char = true }, -- NEU PvP/Berufe
+    { key = "berufe",   label = L["UI_TAB_BERUFE"],       module = "GrindkeepBerufeUI", char = true }, -- NEU PvP/Berufe
 }
 -- Seiten, auf denen der Zeitraum eine Rolle spielt
 local USES_PERIOD = { overview = true, members = true, search = true }
 
-local tabButtons, pages = {}, {}
+local pages = {}
 local activeTab = "overview"
 local SelectTab -- Vorwaertsdeklaration
 
-for _, t in ipairs(TABS) do
-    local b = CreateFrame("Button", nil, tabBar)
-    b:SetHeight(TABBAR_HEIGHT)
-    b.label = Text(b, "GameFontNormal")
-    b.label:SetPoint("CENTER", 0, 1)
-    b.label:SetText(t.label)
-    b:SetWidth((tonumber(b.label:GetStringWidth()) or 60) + 28)
+-- ---------- Seitenleiste (seit 1.12.0) ----------
+-- Alle Seiten und die Ansichten von "Meine Kasse" untereinander.
+local ASSETS = "Interface\\AddOns\\Grindkeep\\Assets\\"
+local rail = CreateFrame("Frame", nil, MainFrame)
+rail:SetPoint("TOPLEFT", MainFrame, "TOPLEFT", 1, -1)
+rail:SetPoint("BOTTOMLEFT", MainFrame, "BOTTOMLEFT", 1, 1)
+rail:SetWidth(RAIL_WIDTH)
+local railBg = rail:CreateTexture(nil, "BACKGROUND")
+railBg:SetAllPoints()
+railBg:SetColorTexture(1, 1, 1, 0.03)
+local railEdge = rail:CreateTexture(nil, "BORDER")
+railEdge:SetWidth(1)
+railEdge:SetPoint("TOPRIGHT")
+railEdge:SetPoint("BOTTOMRIGHT")
+Theme.Tint(railEdge, "line")
+
+-- Leuchtende Kante oben am Fenster
+local topEdge = CreateFrame("Frame", nil, MainFrame)
+topEdge:SetPoint("TOPLEFT", 0, 0)
+topEdge:SetPoint("TOPRIGHT", 0, 0)
+topEdge:SetHeight(2)
+local topLine = topEdge:CreateTexture(nil, "OVERLAY")
+topLine:SetAllPoints()
+Theme.Tint(topLine, "accent")
+local topGlow = topEdge:CreateTexture(nil, "BACKGROUND")
+topGlow:SetPoint("TOPLEFT", topEdge, "BOTTOMLEFT", 0, 0)
+topGlow:SetPoint("TOPRIGHT", topEdge, "BOTTOMRIGHT", 0, 0)
+topGlow:SetHeight(26)
+
+local railBrand = Text(rail, "GameFontNormalLarge", "title")
+railBrand:SetPoint("TOPLEFT", 14, -16)
+
+local function RailHead(key)
+    local fs = Text(rail, "GameFontNormalSmall", "accent")
+    fs:SetText(L[key])
+    return fs
+end
+local railGuild, railKasse = RailHead("RAIL_GUILD"), RailHead("RAIL_KASSE")
+local railChar = RailHead("RAIL_CHAR") -- NEU PvP/Berufe
+
+local function RailButton(icon, label, onClick)
+    local b = CreateFrame("Button", nil, rail)
     b.hover = b:CreateTexture(nil, "BACKGROUND")
     b.hover:SetAllPoints()
     Theme.Tint(b.hover, "rowHover")
     b.hover:Hide()
-    b.underline = b:CreateTexture(nil, "OVERLAY")
-    Theme.Tint(b.underline, "accent")
-    b.underline:SetHeight(2)
-    b.underline:SetPoint("BOTTOMLEFT", 6, 0)
-    b.underline:SetPoint("BOTTOMRIGHT", -6, 0)
-    b.underline:Hide()
+    b.fill = b:CreateTexture(nil, "BACKGROUND")
+    b.fill:SetAllPoints()
+    b.fill:Hide()
+    b.mark = b:CreateTexture(nil, "ARTWORK")
+    b.mark:SetWidth(3)
+    b.mark:SetPoint("TOPLEFT")
+    b.mark:SetPoint("BOTTOMLEFT")
+    Theme.Tint(b.mark, "accent")
+    b.mark:Hide()
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetSize(17, 17)
+    b.icon:SetPoint("LEFT", 14, 0)
+    b.icon:SetTexture(ASSETS .. icon .. ".tga")
+    b.label = Text(b, "GameFontHighlight", "textMid")
+    b.label:SetPoint("LEFT", b.icon, "RIGHT", 9, 0)
+    b.label:SetPoint("RIGHT", b, "RIGHT", -6, 0)
+    b.label:SetJustifyH("LEFT")
+    b.label:SetWordWrap(false)
+    b.label:SetText(label)
     b:SetScript("OnEnter", function(self) self.hover:Show() end)
     b:SetScript("OnLeave", function(self) self.hover:Hide() end)
-    b:SetScript("OnClick", function() SelectTab(t.key) end)
-    tabButtons[t.key] = b
+    b:SetScript("OnClick", onClick)
+    function b:SetOn(on)
+        self.fill:SetShown(on)
+        self.mark:SetShown(on)
+        local a = Theme.Accent()
+        if on then
+            Theme.Gradient(self.fill, "HORIZONTAL", { a[1], a[2], a[3], 0.28 }, { a[1], a[2], a[3], 0.03 })
+            self.icon:SetVertexColor(unpack(Theme.Color("barTop")))
+            self.label:SetTextColor(unpack(Theme.Color("text")))
+        else
+            self.icon:SetVertexColor(unpack(Theme.Color("textMid")))
+            self.label:SetTextColor(unpack(Theme.Color("textMid")))
+        end
+    end
+    return b
+end
+
+local railTabs, railModes = {}, {}
+for _, t in ipairs(TABS) do
+    if t.key ~= "kasse" then
+        railTabs[t.key] = RailButton(t.key, t.label, function() SelectTab(t.key) end)
+    end
+end
+
+local railMe = CreateFrame("Frame", nil, rail)
+railMe:SetHeight(46)
+railMe:SetPoint("BOTTOMLEFT", 0, 6)
+railMe:SetPoint("BOTTOMRIGHT", 0, 6)
+local railMeLine = railMe:CreateTexture(nil, "ARTWORK")
+railMeLine:SetHeight(1)
+railMeLine:SetPoint("TOPLEFT")
+railMeLine:SetPoint("TOPRIGHT")
+Theme.Tint(railMeLine, "line")
+local railFace = railMe:CreateTexture(nil, "ARTWORK")
+railFace:SetSize(32, 32)
+railFace:SetPoint("LEFT", 14, -1)
+local railName = Text(railMe, "GameFontHighlight", "text")
+railName:SetPoint("TOPLEFT", railFace, "TOPRIGHT", 9, -2)
+railName:SetPoint("RIGHT", railMe, "RIGHT", -6, 0)
+railName:SetJustifyH("LEFT")
+railName:SetWordWrap(false)
+local railClass = Text(railMe, "GameFontDisableSmall", "textDim")
+railClass:SetPoint("BOTTOMLEFT", railFace, "BOTTOMRIGHT", 9, 2)
+railClass:SetPoint("RIGHT", railMe, "RIGHT", -6, 0)
+railClass:SetJustifyH("LEFT")
+railClass:SetWordWrap(false)
+
+local function RefreshRailMe()
+    if SetPortraitTexture then pcall(SetPortraitTexture, railFace, "player") end
+    local name = UnitName and UnitName("player")
+    railName:SetText(type(name) == "string" and (name:match("^[^%s%-]+") or name) or "")
+    local class, file
+    if UnitClass then class, file = UnitClass("player") end
+    local c = file and RAID_CLASS_COLORS and RAID_CLASS_COLORS[file]
+    if c then railName:SetTextColor(c.r, c.g, c.b) end
+    local level = UnitLevel and UnitLevel("player")
+    railClass:SetText(string.format(L["RAIL_LEVEL"], class or "", tonumber(level) and tostring(level) or ""))
 end
 
 local function TabAvailable(key)
     if key == "loot" then
         return DB.GetSetting("lootTrackingEnabled") and pages.loot ~= nil
     end
-    if key == "search" or key == "stock" or key == "collect" then return pages[key] ~= nil end
+    if key == "search" or key == "stock" or key == "collect" or key == "stats" then return pages[key] ~= nil end
+    if key == "pvp" or key == "berufe" then return pages[key] ~= nil end -- NEU PvP/Berufe
+    if key == "kasse" then
+        return pages.kasse ~= nil and not (_G.GrindkeepKasse and not _G.GrindkeepKasse.Enabled())
+    end
     return true
 end
 
--- Reiter von links nach rechts anordnen; Loot nur bei eingeschalteter
--- Loot-Erfassung, eingebettete Seiten nur, wenn ihr Modul geladen ist.
+-- Loot steht nur bei eingeschalteter Loot-Erfassung in der Leiste,
+-- eingebettete Seiten nur, wenn ihr Modul geladen ist.
 local function LayoutTabs()
-    local prev
-    for _, t in ipairs(TABS) do
-        local b = tabButtons[t.key]
-        b:ClearAllPoints()
-        if TabAvailable(t.key) then
-            if prev then b:SetPoint("LEFT", prev, "RIGHT", 2, 0) else b:SetPoint("LEFT", tabBar, "LEFT", 0, 0) end
-            b:Show()
-            prev = b
-        else
-            b:Hide()
-        end
-    end
     if not TabAvailable(activeTab) and SelectTab and MainFrame:IsShown() then
         SelectTab("overview")
     end
+    if ApplyLayout then ApplyLayout() end
+end
+
+-- Eintraege der Seitenleiste untereinander setzen. In niedrigen Fenstern
+-- ruecken sie zusammen, danach faellt die Zeile mit dem Charakter weg.
+local function LayoutRail()
+    local KUI = _G.GrindkeepKasseUI
+    if KUI and KUI.Modes and not next(railModes) then
+        for _, m in ipairs(KUI.AllModes()) do
+            railModes[m.key] = RailButton(m.key, m.label, function()
+                KUI.SetMode(m.key)
+                SelectTab("kasse")
+            end)
+        end
+    end
+    local list, kasse = {}, {}
+    local char = {} -- NEU PvP/Berufe
+    for _, t in ipairs(TABS) do
+        local b = railTabs[t.key]
+        if b then
+            b:SetShown(TabAvailable(t.key))
+            local target = t.char and char or list -- NEU PvP/Berufe
+            if TabAvailable(t.key) then target[#target + 1] = b end -- NEU PvP/Berufe
+        end
+    end
+    local hasKasse = TabAvailable("kasse")
+    if KUI and KUI.Modes then
+        for _, m in ipairs(KUI.AllModes()) do railModes[m.key]:Hide() end
+        for _, m in ipairs(KUI.Modes()) do
+            railModes[m.key]:SetShown(hasKasse)
+            if hasKasse then kasse[#kasse + 1] = railModes[m.key] end
+        end
+    end
+    railKasse:SetShown(#kasse > 0)
+    railChar:SetShown(#char > 0) -- NEU PvP/Berufe
+    local h = tonumber(MainFrame:GetHeight()) or 0
+    local fixed = 50 + 20 + (#kasse > 0 and 30 or 0) + (#char > 0 and 30 or 0) -- NEU PvP/Berufe
+    local rows = #list + #kasse + #char -- NEU PvP/Berufe
+    local showMe = h <= 0 or h - fixed - 54 >= rows * 21 -- NEU PvP/Berufe
+    railMe:SetShown(showMe)
+    local room = h - fixed - (showMe and 54 or 6)
+    local rowH = math.max(17, math.min(27, math.floor(room / math.max(1, rows)))) -- NEU PvP/Berufe
+    local y = -50
+    local function place(b)
+        b:ClearAllPoints()
+        b:SetHeight(rowH)
+        b:SetPoint("TOPLEFT", rail, "TOPLEFT", 0, y)
+        b:SetPoint("RIGHT", rail, "RIGHT", -1, 0)
+        y = y - rowH
+    end
+    railGuild:ClearAllPoints()
+    railGuild:SetPoint("TOPLEFT", rail, "TOPLEFT", 14, y)
+    y = y - 20
+    for _, b in ipairs(list) do place(b) end
+    if #kasse > 0 then
+        railKasse:ClearAllPoints()
+        railKasse:SetPoint("TOPLEFT", rail, "TOPLEFT", 14, y - 10)
+        y = y - 30
+        for _, b in ipairs(kasse) do place(b) end
+    end
+    if #char > 0 then -- NEU PvP/Berufe
+        railChar:ClearAllPoints() -- NEU PvP/Berufe
+        railChar:SetPoint("TOPLEFT", rail, "TOPLEFT", 14, y - 10) -- NEU PvP/Berufe
+        y = y - 30 -- NEU PvP/Berufe
+        for _, b in ipairs(char) do place(b) end -- NEU PvP/Berufe
+    end -- NEU PvP/Berufe
+end
+
+local function RefreshRail()
+    local KUI = _G.GrindkeepKasseUI
+    local mode = KUI and KUI.Mode and KUI.Mode()
+    for key, b in pairs(railTabs) do b:SetOn(key == activeTab) end
+    for key, b in pairs(railModes) do b:SetOn(activeTab == "kasse" and key == mode) end
+    -- Ueberschrift = gewaehlte Seite, der Addon-Name steht in der Leiste
+    local label
+    if activeTab == "kasse" and KUI and KUI.Modes then
+        for _, m in ipairs(KUI.Modes()) do if m.key == mode then label = m.label end end
+    end
+    if not label then
+        for _, t in ipairs(TABS) do if t.key == activeTab then label = t.label end end
+    end
+    title:SetText(isMinimized and "Grindkeep" or label or "Grindkeep")
 end
 -- Alter Name, wird noch von Options.lua aufgerufen
 local LayoutHeaderButtons = LayoutTabs
@@ -844,8 +1023,8 @@ local LayoutHeaderButtons = LayoutTabs
 -- ---------- Leiste: Zeitraum + Stand ----------
 subBar = CreateFrame("Frame", nil, MainFrame)
 subBar:SetHeight(SUBBAR_HEIGHT)
-subBar:SetPoint("TOPLEFT", tabBar, "BOTTOMLEFT", 0, -4)
-subBar:SetPoint("TOPRIGHT", tabBar, "BOTTOMRIGHT", 0, -4)
+subBar:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, 0)
+subBar:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, 0)
 
 local periodLabel = Text(subBar, "GameFontHighlightSmall", "textDim")
 periodLabel:SetPoint("LEFT", 2, 0)
@@ -911,6 +1090,26 @@ Theme.TextColor(watermark, "textDim")
 content = CreateFrame("Frame", nil, MainFrame)
 content:SetPoint("TOPLEFT", subBar, "BOTTOMLEFT", 0, -6)
 content:SetPoint("BOTTOMRIGHT", MainFrame, "BOTTOMRIGHT", -EDGE, EDGE + WATERMARK_HEIGHT)
+
+-- Seitenleiste links; eingeklappt bleibt nur die Kopfzeile
+ApplyLayout = function()
+    local showRail = not isMinimized
+    rail:SetShown(showRail)
+    local a = Theme.Accent()
+    Theme.Gradient(topGlow, "VERTICAL", { a[1], a[2], a[3], 0 }, { a[1], a[2], a[3], 0.13 })
+    railBrand:SetText(Theme.Hex("accent") .. "Grind|rkeep")
+    LayoutRail()
+    RefreshRailMe()
+    local left = EDGE + (showRail and RAIL_WIDTH or 0)
+    header:ClearAllPoints()
+    header:SetPoint("TOPLEFT", MainFrame, "TOPLEFT", left, showRail and -8 or -EDGE)
+    header:SetPoint("TOPRIGHT", MainFrame, "TOPRIGHT", -EDGE, showRail and -8 or -EDGE)
+    title:ClearAllPoints()
+    title:SetPoint("LEFT", showRail and 0 or 8, 0)
+    watermark:ClearAllPoints()
+    watermark:SetPoint("BOTTOMLEFT", MainFrame, "BOTTOMLEFT", left, EDGE + 2)
+    RefreshRail()
+end
 
 local function NewPage()
     local p = CreateFrame("Frame", nil, content)
@@ -1007,7 +1206,7 @@ local function MakeTxRowInit(showPlayer)
 
         local hex = string.format("|cff%02x%02x%02x", color[1] * 255, color[2] * 255, color[3] * 255)
         local who = ""
-        if showPlayer or (tx.player and button.selectedPlayer and tx.player ~= button.selectedPlayer) then
+        if showPlayer or (tx.player and button.selectedPlayer and DB.NameKey(tx.player) ~= DB.NameKey(button.selectedPlayer)) then
             local r, g, b = ClassColor(tx.player or "?")
             who = string.format("|cff%02x%02x%02x%s|r  ", r * 255, g * 255, b * 255, tx.player or "?")
         end
@@ -1054,7 +1253,7 @@ ovTop:SetPoint("TOPRIGHT", ovCardRow, "BOTTOMRIGHT", 0, -GAP)
 ovTop:SetPoint("BOTTOMRIGHT", overviewPage, "BOTTOMRIGHT", 0, 0)
 if ovTop.SetClipsChildren then ovTop:SetClipsChildren(true) end -- bei kleinem Fenster Zeilen abschneiden
 
-local ovTopTitle = Text(ovTop, "GameFontNormal")
+local ovTopTitle = Text(ovTop, "GameFontNormal", "heading")
 ovTopTitle:SetPoint("TOPLEFT", 10, -9)
 ovTopTitle:SetText(L["UI_TOP_TITLE"])
 
@@ -1101,7 +1300,7 @@ Theme.Skin(ovFeed, "panel")
 ovFeed:SetPoint("TOPLEFT", ovCardRow, "BOTTOMLEFT", 0, -GAP)
 ovFeed:SetPoint("BOTTOMRIGHT", ovTop, "BOTTOMLEFT", -GAP, 0)
 
-local ovFeedTitle = Text(ovFeed, "GameFontNormal")
+local ovFeedTitle = Text(ovFeed, "GameFontNormal", "heading")
 ovFeedTitle:SetPoint("TOPLEFT", 10, -9)
 ovFeedTitle:SetText(L["UI_FEED_TITLE"])
 
@@ -1119,7 +1318,7 @@ ovEmpty:SetPoint("TOPLEFT", ovCardRow, "BOTTOMLEFT", 0, -GAP)
 ovEmpty:SetPoint("BOTTOMRIGHT", overviewPage, "BOTTOMRIGHT", 0, 0)
 ovEmpty:Hide()
 
-local ovEmptyTitle = Text(ovEmpty, "GameFontNormalLarge")
+local ovEmptyTitle = Text(ovEmpty, "GameFontNormalLarge", "heading")
 ovEmptyTitle:SetPoint("TOP", 0, -28)
 ovEmptyTitle:SetText(L["UI_EMPTY_TITLE"])
 
@@ -1416,11 +1615,11 @@ detailEmpty:Hide()
 
 local function FilteredList()
     local list = DB.GetPlayerList(sortMode, PeriodSince())
-    local filter = (searchBox:GetText() or ""):lower()
+    local filter = Texte.Lower(searchBox:GetText() or "")
     if filter == "" then return list end
     local out = {}
     for _, entry in ipairs(list) do
-        if entry.name:lower():find(filter, 1, true) then table.insert(out, entry) end
+        if Texte.Lower(entry.name):find(filter, 1, true) then table.insert(out, entry) end
     end
     return out
 end
@@ -1485,14 +1684,13 @@ local function EnsurePages()
         if t.module and not pages[t.key] then
             local mod = _G[t.module]
             if mod and mod.Embed then
-                local ok, frame = pcall(mod.Embed, content)
+                -- Zweites Argument: Zeitraum-Leiste (nutzt nur "Meine Kasse" fuer ihre Umschalter)
+                local ok, frame = pcall(mod.Embed, content, subBar)
                 if ok and frame then
                     pages[t.key] = frame
                     if _G.GrindkeepStyle then _G.GrindkeepStyle.ApplyToFrame(frame) end
                     pcall(Theme.SkinTree, frame)
-                    -- Eigener Hintergrund, sonst scheint bei durchsichtigen
-                    -- Designs die Spielwelt durch die Seite
-                    if frame.SetBackdrop then Theme.Skin(frame, "panel") end
+                    if frame.SetBackdrop then Theme.Skin(frame, "page") end
                 end
             end
         end
@@ -1519,23 +1717,37 @@ function RefreshActive()
         _G.GrindkeepCollectUI.Refresh()
     elseif activeTab == "loot" and _G.GrindkeepLootUI then
         _G.GrindkeepLootUI.Refresh()
+    elseif activeTab == "kasse" and _G.GrindkeepKasseUI then
+        _G.GrindkeepKasseUI.Refresh()
+    elseif activeTab == "stats" and _G.GrindkeepStatsUI then
+        _G.GrindkeepStatsUI.Refresh()
+    elseif activeTab == "pvp" and _G.GrindkeepPvPUI then -- NEU PvP/Berufe
+        _G.GrindkeepPvPUI.Refresh() -- NEU PvP/Berufe
+    elseif activeTab == "berufe" and _G.GrindkeepBerufeUI then -- NEU PvP/Berufe
+        _G.GrindkeepBerufeUI.Refresh() -- NEU PvP/Berufe
     end
 end
 
 SelectTab = function(key)
     if not TabAvailable(key) then key = "overview" end
     activeTab = key
-    for k, b in pairs(tabButtons) do
-        local on = k == key
-        b.underline:SetShown(on)
-        b.label:SetTextColor(unpack(Theme.Color(on and "text" or "textDim")))
-    end
     for k, p in pairs(pages) do
         p:SetShown(k == key)
     end
     local usesPeriod = USES_PERIOD[key] and true or false
     periodLabel:SetShown(usesPeriod)
     periodSeg:SetShown(usesPeriod)
+    -- "Meine Kasse" hat eigene Umschalter in dieser Leiste, der Bank-Stand passt dort nicht hin
+    statusText:SetShown(key ~= "kasse" and key ~= "pvp" and key ~= "berufe") -- NEU PvP/Berufe
+    if _G.GrindkeepKasseUI and _G.GrindkeepKasseUI.SetBarShown then
+        _G.GrindkeepKasseUI.SetBarShown(key == "kasse")
+    end
+    if _G.GrindkeepStatsUI and _G.GrindkeepStatsUI.SetBarShown then
+        _G.GrindkeepStatsUI.SetBarShown(key == "stats")
+    end
+    if _G.GrindkeepPvPUI then _G.GrindkeepPvPUI.SetBarShown(key == "pvp") end -- NEU PvP/Berufe
+    if _G.GrindkeepBerufeUI then _G.GrindkeepBerufeUI.SetBarShown(key == "berufe") end -- NEU PvP/Berufe
+    RefreshRail()
     RefreshActive()
 end
 
@@ -1582,6 +1794,7 @@ _G.GrindkeepUI = {
         SelectPlayer(name)
     end,
     ActiveTab = function() return activeTab end,
+    RefreshRail = function() RefreshRail() end, -- seit 1.12.0: Ansicht in "Meine Kasse" gewechselt
     GetPeriodDays = function() return periodDays end,
     -- Nur neu zeichnen, wenn das Fenster offen ist; sonst holt OnShow
     -- beim naechsten Oeffnen frische Daten.
@@ -1591,7 +1804,7 @@ _G.GrindkeepUI = {
     ShowTwinkAssignPopup = ShowTwinkAssignPopup,
 }
 
--- Aeltere Stellen lesen Farben aus C - bei jedem Designwechsel angleichen.
+-- Aeltere Stellen lesen Farben aus C - bei jedem Wechsel der Akzentfarbe angleichen.
 local function SyncPalette()
     C.selectBorder = Theme.Color("accent")
     C.accentFill = Theme.Color("accentFill")
@@ -1604,14 +1817,35 @@ end
 SyncPalette()
 Theme.OnChange(function()
     SyncPalette()
+    ApplyLayout()
     if MainFrame:IsShown() then SelectTab(activeTab) end
 end)
+MainFrame:HookScript("OnSizeChanged", function()
+    if MainFrame:IsShown() and not isMinimized then LayoutRail() end
+end)
+
+-- Fenster zu klein (eingeklappte Hoehe vom Spiel zurueckgebracht, siehe
+-- SaveWindowSize): beim Oeffnen auf die gespeicherte Groesse zuruecksetzen.
+local function FixWindowSize()
+    if isMinimized then return end
+    local w = tonumber(MainFrame:GetWidth()) or 0
+    local h = tonumber(MainFrame:GetHeight()) or 0
+    if h < MIN_HEIGHT then MainFrame:SetHeight(math.max(MIN_HEIGHT, EXPANDED_HEIGHT or DEFAULT_HEIGHT)) end
+    if w < MIN_WIDTH then MainFrame:SetWidth(math.max(MIN_WIDTH, tonumber(DB.GetSetting("windowWidth")) or DEFAULT_WIDTH)) end
+    FitScreen()
+end
+
+local screenWatcher = CreateFrame("Frame")
+for _, ev in ipairs({ "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED" }) do pcall(screenWatcher.RegisterEvent, screenWatcher, ev) end
+screenWatcher:SetScript("OnEvent", FitScreen)
 
 MainFrame:SetScript("OnShow", function()
+    FixWindowSize()
     RequestRoster()
     ReadRoster()
     local guildName = GetGuildInfo and GetGuildInfo("player")
     guildText:SetText(type(guildName) == "string" and guildName or "")
+    ApplyLayout()
     SelectTab(activeTab)
 end)
 
@@ -1983,11 +2217,16 @@ _G.GrindkeepUI.EnsurePages = EnsurePages
 -- Wird von Core.lua aufgerufen, sobald die gespeicherten Daten geladen
 -- sind (ADDON_LOADED). Vorher wuerden hier nur die Standardwerte stehen.
 _G.GrindkeepUI.ApplySavedSettings = function()
+    -- Diese Bereiche haben ihre Auswahl schon beim Laden gelesen, also nur Standardwerte
+    for _, m in ipairs({ "Kasse", "Week", "Crates", "Stats", "PvP", "Berufe" }) do
+        local ui = _G["Grindkeep" .. m .. "UI"]
+        if ui and ui.LoadView then ui.LoadView() end
+    end
     RestoreWindowSize()
     UpdateMinimapButtonPosition(DB.GetSetting("minimapAngle") or 215)
     minimapButton:SetShown(DB.GetSetting("showMinimapButton") ~= false)
     EnsurePages()
-    Theme.ApplyAll() -- gespeichertes Design erst jetzt bekannt
+    Theme.ApplyAll() -- gespeicherte Akzentfarbe erst jetzt bekannt
 end
 
 -- Schrift/Groesse/Deckkraft zentral ueber Style.lua (siehe dort)

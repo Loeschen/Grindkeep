@@ -64,9 +64,9 @@ local function GetItemIconCompat(itemID)
     return nil
 end
 
+-- Gemeinsames Geldformat aus Locale.lua (seit 1.8.1)
 local function Coins(copper)
-    if GetCoinTextureString then return GetCoinTextureString(copper or 0) end
-    return tostring(math.floor((copper or 0) / 10000)) .. "g"
+    return _G.GrindkeepMoney.Text(copper or 0)
 end
 
 local EDGE = 13

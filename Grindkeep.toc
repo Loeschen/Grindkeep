@@ -4,14 +4,21 @@
 ## Title-deDE: Grindkeep
 ## Notes-deDE: Gildenbank-Protokoll und Bestand: wer hat was eingelegt und entnommen, Suche, Mindestbestände, Twink-Zuordnung.
 ## Author: Bobcation
-## Version: 1.3.0
+## Version: 1.15.3
 ## Category: Guild
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
 ## AddonCompartmentFunc: Grindkeep_OnAddonCompartmentClick
-## SavedVariables: GrindkeepDB
+## OptionalDeps: Auctionator
+## SavedVariables: GrindkeepDB, GrindkeepKasseDB, GrindkeepGildenlogDB, GrindhubStilWahl, GrindkeepPvPDB, GrindkeepBerufeDB
 
 Locale.lua
+# -- NEU PvP/Berufe
+LocalePvPBerufe.lua
+LocaleAuktion.lua
+Texte.lua
+Names.lua
 Database.lua
+Tag.lua
 Style.lua
 Theme.lua
 Core.lua
@@ -22,6 +29,34 @@ UI.lua
 Stock.lua
 Search.lua
 Collect.lua
+Kasse.lua
+Auktion.lua
+Farm.lua
+Week.lua
+Crates.lua
+Verkauf.lua
+Erloes.lua
+Stats.lua
+KasseUI.lua
+ErloesUI.lua
+FarmUI.lua
+WeekUI.lua
+CratesUI.lua
+StatsUI.lua
+# -- NEU PvP/Berufe
+PvP.lua
+Berufe.lua
+CharUI.lua
+PvPUI.lua
+BerufeUI.lua
+Markt.lua
+MarktUI.lua
 Export.lua
+WebExport.lua
 Help.lua
 Options.lua
+GrindkeepGildenlog.lua
+
+# Grindhub-Stil (Addon-Anpassungen)
+GrindhubStil.lua
+GrindhubStil_Grindkeep.lua

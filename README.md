@@ -1,66 +1,70 @@
+![Grindkeep](bilder/titel.png)
+
 # Grindkeep
 
-**Gildenbank-Protokoll, Bestand und Sammellisten für World of Warcraft (WoW Forever & Retail).**
-*Guild bank log, stock tracker and collection lists for World of Warcraft (WoW Forever & Retail).*
+**Gildenbank, Gold, Kisten, PvP und Berufe in einem Fenster, für World of Warcraft: Forever und Retail.**
+*Guild bank, gold, crates, PvP and professions in one window, for World of Warcraft: Forever and Retail.*
 
-> Status: **Beta**. Fehler bitte über die [Issues](../../issues) melden.
+[Herunterladen / Download](../../releases/latest) · [Was ist neu / Changelog](CHANGELOG.md) · [Fehler melden / Report a bug](../../issues) · [English](#english)
 
----
+> Version **1.15.3**, Beta. Die Bilder zeigen erfundene Beispieldaten. / The pictures show made-up sample data.
 
-## Deutsch
+## Für die Gilde
 
-Grindkeep merkt sich, was in der Gildenbank passiert, und zeigt es übersichtlich in einem Fenster mit Reitern. Es ist für Gildenleitungen und Bankverwalter gedacht, die wissen wollen, wer was eingelegt oder entnommen hat und was gerade fehlt.
+![Statistik der Gildenbank](bilder/gildenbank-statistik.png)
 
-### Funktionen
+- **Übersicht und Vorgänge:** Wer hat was eingelegt oder entnommen? Mit Suche nach Spieler, Gegenstand und Fach.
+- **Mitglieder:** Bilanz pro Spieler, Twinks zählen zu ihrem Hauptcharakter.
+- **Bestand und Sammelliste:** Mindestbestände festlegen, sehen was fehlt, und Ziele wie „200 Kupfererz für die Bank“ verfolgen.
+- **Statistik:** Wie lange reichen die Vorräte, wie entwickelt sich das Bankgold, und wann ist am meisten los?
+- **Export:** als Text für Discord, als CSV für Tabellen oder als Code für die Gilden-Webseite.
 
-- **Übersicht:** Einzahlungen, Entnahmen und Bilanz der Gilde für 7, 30, 90 Tage oder den ganzen Verlauf, dazu die letzten Vorgänge und die aktivsten Mitglieder.
-- **Mitglieder:** Bilanz pro Spieler, Twinks werden ihrem Hauptcharakter zugeordnet.
-- **Suche:** nach Spieler, Gegenstand oder Fach, mit Filter nach Art und Zeitraum. Shift-Klick auf einen Gegenstand sucht genau diesen.
-- **Bestand:** Mindestbestände festlegen und sehen, was fehlt. Zählt Gildenbank und Lager-Twinks zusammen.
-- **Lager-Twinks:** eigene Charaktere als Lager markieren, Taschen und Bank werden dann automatisch erfasst.
-- **Sammelliste:** Ziele wie „200 Kupfererz für die Bank“ anlegen und den Fortschritt verfolgen.
-- **Export:** Sammelliste, Bestand, Vorgänge und Bilanz als Discord-Text (automatisch in Nachrichten unter 2000 Zeichen geteilt), als CSV für Excel/Google Sheets oder als reinen Text.
-- **Beute:** optional, wer in Gruppe oder Raid welchen Gegenstand bekommen hat.
-- **Designs:** Klassisch (passend zu WoW), Modern, Minimal und Glas, dazu eine frei wählbare Akzentfarbe (Zahnrad oben rechts).
+## Für dich
 
-### Bedienung
+Alles hier bleibt privat, nichts davon geht an die Gilde.
 
-- Der Reiter **Grindkeep** an der Gildenbank öffnet das Fenster, ebenso `/gkeep` oder das Addon-Menü an der Minikarte.
-- Das Protokoll wird eingelesen, sobald die Gildenbank geöffnet ist. Blizzard speichert nur die letzten Vorgänge je Fach, deshalb die Bank ruhig regelmäßig öffnen.
-- `/gkeep help` zeigt alle Befehle, z. B. `/gkeep lager an`, `/gkeep sammel`, `/gkeep bericht bestand`.
+![Wochenbilanz](bilder/wochenbilanz.png)
 
-### Hinweis zu WoW Forever (Beta)
+**Wochenbilanz:** Lorenhallreals, Gold und Funde der Woche auf einen Blick.
 
-Im aktuellen Forever-Beta-Client lädt ein `/reload` manchmal den vorherigen Stand der gespeicherten Einstellungen. Das betrifft alle Addons, nicht nur Grindkeep. Zum Sichern der Einstellungen lieber ausloggen statt `/reload`.
+| | |
+|---|---|
+| ![Kisten](bilder/kisten.png) | ![Farmen](bilder/farmen.png) |
+| **Kisten:** Was steckt drin, und lohnt sich das Öffnen? | **Farmen:** Gold pro Stunde, geschätzt und wirklich verkauft |
+| ![PvP](bilder/pvp.png) | ![Berufe](bilder/berufe.png) |
+| **PvP:** Ehre, Marken, Siegquoten und Sparziele | **Berufe:** Was lohnt sich, was fehlt, was ist bereit? |
+
+Mit dem AddOn **Auctionator** rechnet Grindkeep mit echten Marktpreisen. Es liest nur, es stellt nichts ein und kauft nichts. Ohne Auctionator läuft Grindkeep genauso.
+
+## Installation
+
+1. Unter [Releases](../../releases/latest) die Datei `Grindkeep.zip` herunterladen.
+2. Den Ordner `Grindkeep` nach `World of Warcraft/_forever_/Interface/AddOns/` entpacken, bei Retail nach `_retail_`.
+3. World of Warcraft neu starten.
+
+## Bedienung
+
+- Öffnen mit `/gkeep`, über den Reiter **Grindkeep** an der Gildenbank oder über das AddOn-Menü an der Minikarte.
+- Öffne die Gildenbank ab und zu. Das Spiel merkt sich je Fach nur die letzten Vorgänge, Grindkeep behält alles, was es einmal gelesen hat.
+- `/gkeep help` zeigt alle Befehle.
 
 ---
 
 ## English
 
-Grindkeep records what happens in your guild bank and shows it in one tabbed window. It is meant for guild leaders and bank managers who want to know who deposited or withdrew what, and what is currently missing.
+Grindkeep remembers what happens in your guild bank and helps you keep track of your own gold.
 
-### Features
+- **Guild:** who deposited or took what, balance per member with alts linked to their main, minimum stock, collection list, statistics, and export for Discord, spreadsheets or your guild website.
+- **You:** weekly summary, crates, farming runs with gold per hour, PvP with honor, marks and win rates, and professions with profitable recipes, missing materials and cooldowns. All of this stays private.
+- **Auctionator (optional):** real market prices. Grindkeep only reads, it never posts or buys anything.
 
-- **Overview:** guild deposits, withdrawals and net balance for 7, 30, 90 days or all time, plus the latest transactions and most active members.
-- **Members:** per-player balance, alts are linked to their main.
-- **Search:** by player, item or tab, filtered by type and period. Shift-click an item to search for exactly that item.
-- **Stock:** set minimum stock levels and see what is missing. Counts guild bank and storage alts together.
-- **Storage alts:** mark your own characters as storage; their bags and bank are recorded automatically.
-- **Collection list:** goals such as "200 Copper Ore for the bank" with progress tracking.
-- **Export:** collection list, stock, transactions and balances as Discord text (split into messages below 2000 characters), CSV for Excel/Google Sheets, or plain text.
-- **Loot:** optional record of who received which item in groups and raids.
-- **Skins:** Classic (WoW style), Modern, Minimal and Glass, plus an accent colour of your choice (gear icon, top right).
+The window is mostly in German for now, English texts are partly available.
 
-The interface is currently in German; English texts are partly available.
-
-### Usage
-
-Open the window with the **Grindkeep** tab at the guild bank, with `/gkeep`, or from the addon compartment on the minimap. `/gkeep help` lists all commands.
+**Install:** download `Grindkeep.zip` from [Releases](../../releases/latest), extract the folder `Grindkeep` to `World of Warcraft/_forever_/Interface/AddOns/` (or `_retail_`) and restart the game. Open it with `/gkeep`.
 
 ---
 
 ## Lizenz / License
 
-© 2026 Bobcation. All Rights Reserved. Siehe / see [LICENSE](LICENSE).
-Die Nutzung im Spiel ist frei, Weiterverbreitung und Re-Uploads nur mit Erlaubnis.
-Free to use in game; redistribution and re-uploads only with permission.
+© 2026 Bobcation. All Rights Reserved, siehe / see [LICENSE](LICENSE).
+Die Nutzung im Spiel ist frei, Weiterverbreitung nur mit Erlaubnis. / Free to use in game, redistribution only with permission.

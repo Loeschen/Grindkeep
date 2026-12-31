@@ -1,34 +1,25 @@
 --[[
     Grindkeep - Theme.lua
 
-    Designs ("Skins") fuer das Hauptfenster und seine Seiten.
+    Aussehen des Hauptfensters und seiner Seiten: das Design "Glut",
+    dunkel mit Orange und Seitenleiste. Die frueheren Designs Klassisch,
+    Modern, Minimal und Glas gibt es seit 1.14.0 nicht mehr.
 
-    Idee (angeregt von Skin-Addons wie AddOnSkins - nur die Idee, kein Code
-    und keine Grafiken daraus): Jedes Element meldet beim Anlegen, WAS es
-    ist ("Fenster", "Tafel", "Kachel", "Knopf", "Eingabefeld" ...), nicht
-    wie es aussieht. Das Aussehen steht zentral in einer Design-Tabelle.
-    Beim Umschalten wird alles Angemeldete neu eingefaerbt - ohne /reload.
+    Jedes Element meldet beim Anlegen, WAS es ist ("Fenster", "Tafel",
+    "Kachel", "Knopf", "Eingabefeld" ...), nicht wie es aussieht. Das
+    Aussehen steht zentral in der Tabelle Look. Wechselt die Akzentfarbe,
+    wird alles Angemeldete neu eingefaerbt - ohne /reload.
 
-    Designs:
-      classic  Klassisch  - Blizzards Dialog- und Tooltip-Rahmen, Gold,
-                            rote Blizzard-Knoepfe. Passt zu Classic/Forever.
-      modern   Modern     - flach, dunkel, feine Linien, Akzent Gold.
-      minimal  Minimal    - sehr dunkel, halbtransparent, schwarze 1-Pixel-
-                            Raender, Akzent in Klassenfarbe (ElvUI-Stil).
-      glass    Glas       - durchscheinend, helle feine Raender, Akzent Blau.
+    Akzentfarbe: "theme" (das Orange von Glut) oder fest (Gold,
+    Klassenfarbe, Blau, Gruen, Lila, Rot). Sie faerbt Auswahl und Schalter.
 
-    Akzentfarbe: "Passend zum Design" oder fest (Gold, Klassenfarbe, Blau,
-    Gruen, Lila, Rot). Sie faerbt aktive Reiter, Auswahl, Schalter.
-
-    Blizzard-Vorlagen (rote Knoepfe, Eingabefelder, Schliessen-Kreuz) werden
-    in den flachen Designs umgestaltet: deren Grafiken werden unsichtbar
-    geschaltet und durch eine flache Flaeche ersetzt. Im klassischen Design
-    bleiben sie unveraendert. Fehlt dafuer etwas auf einem Client
+    Blizzard-Vorlagen (rote Knoepfe, Eingabefelder, Schliessen-Kreuz)
+    werden umgestaltet: deren Grafiken werden unsichtbar geschaltet und
+    durch eine flache Flaeche ersetzt. Fehlt dafuer etwas auf einem Client
     (BackdropTemplateMixin), bleiben sie einfach wie sie sind.
 ]]
 
 local DB = _G.GrindkeepDatabase
-local L = _G.GrindkeepLocale
 
 local Theme = {}
 _G.GrindkeepTheme = Theme
@@ -39,115 +30,36 @@ local FLAT = {
     edgeSize = 1,
 }
 
--- Blizzard-Dialogrand, aber mit einfarbigem Hintergrund: die Original-
--- Hintergrundgrafik ist halb durchsichtig, die Spielwelt schien durch.
-local DIALOG = {
-    bgFile = "Interface\\Buttons\\WHITE8x8",
-    edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-    tile = true, tileSize = 32, edgeSize = 32,
-    insets = { left = 11, right = 12, top = 12, bottom = 11 },
-}
-
-local TOOLTIP = {
-    bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-    tile = true, tileSize = 16, edgeSize = 12,
-    insets = { left = 3, right = 3, top = 3, bottom = 3 },
-}
-
 -- ------------------------------------------------------------
--- Designs
 -- Farben: { r, g, b, a }. "roles" beschreibt Hintergrund + Rand je Rolle.
 -- ------------------------------------------------------------
-Theme.List = { "classic", "modern", "minimal", "glass" }
-
-Theme.Defs = {
-    classic = {
-        label = "THEME_CLASSIC",
-        native = true, -- Blizzard-Knoepfe/-Felder unveraendert lassen
-        accent = { 1, 0.82, 0, 1 },
-        roles = {
-            window  = { backdrop = DIALOG,  bg = { 0.05, 0.045, 0.04, 0.95 }, border = { 1, 1, 1, 1 } },
-            panel   = { backdrop = TOOLTIP, bg = { 0, 0, 0, 0.55 },       border = { 0.6, 0.6, 0.65, 1 } },
-            card    = { backdrop = TOOLTIP, bg = { 0.09, 0.07, 0.03, 0.8 }, border = { 0.78, 0.63, 0.28, 1 } },
-            segment = { backdrop = FLAT,    bg = { 0.12, 0.1, 0.06, 0.85 }, border = { 0.42, 0.36, 0.22, 1 } },
-            input   = { backdrop = FLAT,    bg = { 0, 0, 0, 0.6 },        border = { 0.45, 0.45, 0.5, 1 } },
-            button  = { backdrop = FLAT,    bg = { 0.35, 0.05, 0.03, 1 }, border = { 0.78, 0.63, 0.28, 1 } },
-        },
-        colors = {
-            title    = { 1, 0.82, 0, 1 },
-            text     = { 1, 1, 1, 1 },
-            textDim  = { 0.66, 0.64, 0.58, 1 },
-            textMid  = { 0.85, 0.8, 0.65, 1 },
-            line     = { 0.5, 0.42, 0.25, 0.8 },
-            rowHover = { 1, 0.82, 0, 0.07 },
-            rowSelect = { 1, 0.82, 0, 0.14 },
-        },
+local Look = {
+    accent = { 1, 0.416, 0.102, 1 },
+    roles = {
+        window  = { backdrop = FLAT, bg = { 0.05, 0.054, 0.066, 0.95 }, border = { 0, 0, 0, 0.9 } },
+        page    = { backdrop = FLAT, bg = { 0, 0, 0, 0 },      border = { 0, 0, 0, 0 } },
+        panel   = { backdrop = FLAT, bg = { 1, 1, 1, 0.045 },  border = { 1, 1, 1, 0.02 } },
+        card    = { backdrop = FLAT, bg = { 1, 1, 1, 0.045 },  border = { 1, 1, 1, 0.02 } },
+        segment = { backdrop = FLAT, bg = { 1, 1, 1, 0.045 },  border = { 1, 1, 1, 0.05 } },
+        input   = { backdrop = FLAT, bg = { 0, 0, 0, 0.4 },    border = { 1, 1, 1, 0.14 } },
+        button  = { backdrop = FLAT, bg = { 1, 1, 1, 0.07 },   border = { 1, 1, 1, 0.14 } },
     },
-    modern = {
-        label = "THEME_MODERN",
-        accent = { 0.79, 0.64, 0.15, 1 },
-        roles = {
-            window  = { backdrop = FLAT, bg = { 0.07, 0.07, 0.085, 0.96 }, border = { 0.18, 0.19, 0.22, 1 } },
-            panel   = { backdrop = FLAT, bg = { 0.095, 0.095, 0.115, 0.96 }, border = { 0.17, 0.18, 0.21, 1 } },
-            card    = { backdrop = FLAT, bg = { 0.12, 0.12, 0.145, 0.96 }, border = { 0.2, 0.21, 0.25, 1 } },
-            segment = { backdrop = FLAT, bg = { 1, 1, 1, 0.04 },  border = { 0.2, 0.21, 0.25, 1 } },
-            input   = { backdrop = FLAT, bg = { 0, 0, 0, 0.45 },  border = { 0.24, 0.25, 0.29, 1 } },
-            button  = { backdrop = FLAT, bg = { 1, 1, 1, 0.06 },  border = { 0.26, 0.27, 0.32, 1 } },
-        },
-        colors = {
-            title    = "accent",
-            text     = { 0.93, 0.93, 0.95, 1 },
-            textDim  = { 0.55, 0.55, 0.6, 1 },
-            textMid  = { 0.75, 0.75, 0.8, 1 },
-            line     = { 0.18, 0.19, 0.22, 1 },
-            rowHover = { 1, 1, 1, 0.05 },
-            rowSelect = "accent:0.14",
-        },
-    },
-    minimal = {
-        label = "THEME_MINIMAL",
-        accent = "class",
-        roles = {
-            window  = { backdrop = FLAT, bg = { 0.04, 0.04, 0.04, 0.85 }, border = { 0, 0, 0, 1 } },
-            panel   = { backdrop = FLAT, bg = { 0.08, 0.08, 0.08, 0.7 },  border = { 0, 0, 0, 1 } },
-            card    = { backdrop = FLAT, bg = { 0.11, 0.11, 0.11, 0.75 }, border = { 0, 0, 0, 1 } },
-            segment = { backdrop = FLAT, bg = { 0.12, 0.12, 0.12, 0.8 },  border = { 0, 0, 0, 1 } },
-            input   = { backdrop = FLAT, bg = { 0.02, 0.02, 0.02, 0.8 },  border = { 0, 0, 0, 1 } },
-            button  = { backdrop = FLAT, bg = { 0.14, 0.14, 0.14, 0.9 },  border = { 0, 0, 0, 1 } },
-        },
-        colors = {
-            title    = "accent",
-            text     = { 0.95, 0.95, 0.95, 1 },
-            textDim  = { 0.5, 0.5, 0.5, 1 },
-            textMid  = { 0.78, 0.78, 0.78, 1 },
-            line     = { 0, 0, 0, 1 },
-            rowHover = { 1, 1, 1, 0.06 },
-            rowSelect = "accent:0.18",
-        },
-    },
-    glass = {
-        label = "THEME_GLASS",
-        accent = { 0.35, 0.75, 1, 1 },
-        roles = {
-            window  = { backdrop = FLAT, bg = { 0.05, 0.07, 0.11, 0.8 },  border = { 1, 1, 1, 0.22 } },
-            panel   = { backdrop = FLAT, bg = { 0.1, 0.13, 0.18, 0.35 }, border = { 1, 1, 1, 0.1 } },
-            card    = { backdrop = FLAT, bg = { 1, 1, 1, 0.07 },  border = { 1, 1, 1, 0.14 } },
-            segment = { backdrop = FLAT, bg = { 1, 1, 1, 0.05 },  border = { 1, 1, 1, 0.14 } },
-            input   = { backdrop = FLAT, bg = { 0, 0, 0, 0.3 },   border = { 1, 1, 1, 0.18 } },
-            button  = { backdrop = FLAT, bg = { 1, 1, 1, 0.08 },  border = { 1, 1, 1, 0.2 } },
-        },
-        colors = {
-            title    = { 1, 1, 1, 1 },
-            text     = { 1, 1, 1, 1 },
-            textDim  = { 0.72, 0.78, 0.86, 1 },
-            textMid  = { 0.86, 0.9, 0.95, 1 },
-            line     = { 1, 1, 1, 0.14 },
-            rowHover = { 1, 1, 1, 0.07 },
-            rowSelect = "accent:0.2",
-        },
+    colors = {
+        title    = { 1, 1, 1, 1 },
+        heading  = { 1, 1, 1, 1 },
+        text     = { 0.95, 0.94, 0.92, 1 },
+        textDim  = { 0.66, 0.64, 0.61, 1 },
+        textMid  = { 0.8, 0.78, 0.75, 1 },
+        line     = { 1, 1, 1, 0.09 },
+        rowHover = { 1, 1, 1, 0.05 },
+        rowSelect = "accent:0.2",
+        money    = { 1, 0.816, 0.541, 1 },
+        barTop   = { 1, 0.6, 0.29, 1 },
+        barBottom = { 0.886, 0.314, 0.06, 1 },
+        barNowTop = { 1, 0.816, 0.541, 1 },
     },
 }
+Theme.Look = Look
 
 Theme.Accents = {
     { key = "theme",  label = "ACCENT_THEME" },
@@ -160,23 +72,13 @@ Theme.Accents = {
 }
 
 -- ------------------------------------------------------------
--- Aktuelles Design und Farben
+-- Farben
 -- ------------------------------------------------------------
 local function ClassColor()
     local class = UnitClass and select(2, UnitClass("player"))
     local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
     if c then return { c.r, c.g, c.b, 1 } end
     return { 1, 0.82, 0, 1 }
-end
-
-function Theme.Key()
-    local key = DB.GetSetting("theme")
-    if not Theme.Defs[key] then key = "classic" end
-    return key
-end
-
-function Theme.Current()
-    return Theme.Defs[Theme.Key()]
 end
 
 function Theme.Accent()
@@ -187,24 +89,20 @@ function Theme.Accent()
             return a.color
         end
     end
-    local t = Theme.Current().accent
-    if t == "class" then return ClassColor() end
-    return t
+    return Look.accent
 end
 
 -- Farbe nach Name: "accent", "title", "text", "textDim", "textMid", "line",
 -- "rowHover", "rowSelect", "accentFill" oder eine Rolle wie "panel.border".
 function Theme.Color(name)
-    local t = Theme.Current()
     if name == "accent" then return Theme.Accent() end
     if name == "accentFill" then
         local a = Theme.Accent()
         return { a[1], a[2], a[3], 0.22 }
     end
     local role, part = name:match("^(%a+)%.(%a+)$")
-    if role and t.roles[role] then return t.roles[role][part] or { 1, 1, 1, 1 } end
-    local c = t.colors[name]
-    if c == "accent" then return Theme.Accent() end
+    if role and Look.roles[role] then return Look.roles[role][part] or { 1, 1, 1, 1 } end
+    local c = Look.colors[name]
     if type(c) == "string" then
         local alpha = tonumber(c:match("^accent:([%d%.]+)$"))
         if alpha then
@@ -220,17 +118,44 @@ function Theme.Hex(name)
     return string.format("|cff%02x%02x%02x", math.floor(c[1] * 255), math.floor(c[2] * 255), math.floor(c[3] * 255))
 end
 
+-- Farbverlauf (seit 1.12.0). VERTICAL: a unten, b oben; HORIZONTAL: a links, b rechts.
+-- Immer hierueber faerben, sonst bleibt beim Farbwechsel der alte Verlauf stehen.
+function Theme.Gradient(tex, orientation, a, b)
+    tex:SetColorTexture(1, 1, 1, 1)
+    if tex.SetGradient and CreateColor then
+        local ok = pcall(tex.SetGradient, tex, orientation, CreateColor(a[1], a[2], a[3], a[4] or 1),
+            CreateColor(b[1], b[2], b[3], b[4] or 1))
+        if ok then return end
+    end
+    tex:SetColorTexture(b[1], b[2], b[3], b[4] or 1)
+end
+
+-- Ein Feld eines Umschalters einfaerben (label = Text darauf)
+function Theme.StyleSegment(b, label, on)
+    local seg = Look.roles.segment
+    if b.SetBackdrop then b:SetBackdrop(seg.backdrop) end
+    if on then
+        b:SetBackdropColor(unpack(Theme.Color("accent")))
+        b:SetBackdropBorderColor(unpack(Theme.Color("accent")))
+        label:SetTextColor(0.09, 0.04, 0.01, 1)
+    else
+        b:SetBackdropColor(unpack(seg.bg))
+        b:SetBackdropBorderColor(unpack(seg.border))
+        label:SetTextColor(unpack(Theme.Color("textMid")))
+    end
+end
+
 -- ------------------------------------------------------------
 -- Anmelden und Einfaerben
 -- ------------------------------------------------------------
 local skinned = {}   -- { obj, kind, key }
-local listeners = {} -- Funktionen, die nach einem Wechsel laufen
+local listeners = {} -- Funktionen, die nach einem Wechsel der Akzentfarbe laufen
 
 local CLOSE_ROLE = { backdrop = FLAT, bg = { 0, 0, 0, 0 }, border = { 0, 0, 0, 0 } }
 
 local function ApplyBackdrop(frame, role)
     if not frame.SetBackdrop then return end
-    local r = (role == "close" and CLOSE_ROLE) or Theme.Current().roles[role] or Theme.Current().roles.panel
+    local r = (role == "close" and CLOSE_ROLE) or Look.roles[role] or Look.roles.panel
     pcall(frame.SetBackdrop, frame, r.backdrop)
     if frame.SetBackdropColor then frame:SetBackdropColor(unpack(r.bg)) end
     if frame.SetBackdropBorderColor then frame:SetBackdropBorderColor(unpack(r.border)) end
@@ -256,7 +181,6 @@ local function EnsureBackdrop(obj)
     if obj.SetBackdrop then return true end
     if not (Mixin and BackdropTemplateMixin) then return false end
     Mixin(obj, BackdropTemplateMixin)
-    obj.gkMixedBackdrop = true
     if obj.HookScript and obj.OnBackdropSizeChanged then
         obj:HookScript("OnSizeChanged", obj.OnBackdropSizeChanged)
     end
@@ -264,17 +188,10 @@ local function EnsureBackdrop(obj)
 end
 
 local function ApplyTemplateSkin(obj, role)
-    local flat = not Theme.Current().native
-    if flat and not EnsureBackdrop(obj) then flat = false end
+    local flat = EnsureBackdrop(obj) -- geht das nicht, bleibt Blizzards Aussehen
     for _, tex in ipairs(TemplateTextures(obj)) do tex:SetAlpha(flat and 0 or 1) end
-    if flat then
-        ApplyBackdrop(obj, role)
-    elseif obj.gkMixedBackdrop and obj.SetBackdrop then
-        pcall(obj.SetBackdrop, obj, nil) -- zurueck zum reinen Blizzard-Aussehen
-    end
-    if role == "input" and obj.SetTextInsets then
-        if flat then obj:SetTextInsets(6, 6, 0, 0) else obj:SetTextInsets(0, 0, 0, 0) end
-    end
+    if flat then ApplyBackdrop(obj, role) end
+    if flat and role == "input" and obj.SetTextInsets then obj:SetTextInsets(6, 6, 0, 0) end
     if role == "close" and obj.gkX then obj.gkX:SetShown(flat) end
 end
 
@@ -312,13 +229,13 @@ function Theme.SkinButton(btn)
     btn.gkSkinned = true
     if btn.HookScript then
         btn:HookScript("OnEnter", function(self)
-            if not Theme.Current().native and self.SetBackdropBorderColor then
+            if self.SetBackdropBorderColor then
                 self:SetBackdropBorderColor(unpack(Theme.Accent()))
             end
         end)
         btn:HookScript("OnLeave", function(self)
-            if not Theme.Current().native and self.SetBackdropBorderColor then
-                self:SetBackdropBorderColor(unpack(Theme.Current().roles.button.border))
+            if self.SetBackdropBorderColor then
+                self:SetBackdropBorderColor(unpack(Look.roles.button.border))
             end
         end)
     end
@@ -377,13 +294,6 @@ function Theme.ApplyAll()
     for _, fn in ipairs(listeners) do pcall(fn) end
 end
 
-function Theme.Set(key)
-    if not Theme.Defs[key] then return false end
-    DB.SetSetting("theme", key)
-    Theme.ApplyAll()
-    return true
-end
-
 function Theme.SetAccent(key)
     for _, a in ipairs(Theme.Accents) do
         if a.key == key then
@@ -397,3 +307,4 @@ end
 
 -- Nur fuer Tests
 Theme._skinned = skinned
+Theme._listeners = listeners

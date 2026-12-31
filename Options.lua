@@ -169,7 +169,7 @@ local function RegisterOptions()
         end
     end
 
-    -- Design und Akzentfarbe (auch ueber das Zahnrad im Hauptfenster)
+    -- Akzentfarbe (auch ueber das Zahnrad im Hauptfenster)
     local Theme = _G.GrindkeepTheme
     local function AddChoice(variable, label, tooltip, settingKey, entries, apply)
         if not (Theme and Settings and Settings.CreateDropdown and Settings.CreateControlTextContainer) then return end
@@ -186,9 +186,6 @@ local function RegisterOptions()
         end, tooltip)
     end
     if Theme then
-        local themes = {}
-        for _, key in ipairs(Theme.List) do table.insert(themes, { key = key, label = L[Theme.Defs[key].label] }) end
-        AddChoice("grindkeep_theme", L["OPT_THEME_LABEL"], L["OPT_THEME_TOOLTIP"], "theme", themes, Theme.Set)
         local accents = {}
         for _, a in ipairs(Theme.Accents) do table.insert(accents, { key = a.key, label = L[a.label] }) end
         AddChoice("grindkeep_accent", L["OPT_ACCENT_LABEL"], L["OPT_ACCENT_TOOLTIP"], "accent", accents, Theme.SetAccent)
@@ -275,6 +272,70 @@ local function RegisterOptions()
         function() return DB.GetSetting("lootMinQuality") end,
         function(value) DB.SetSetting("lootMinQuality", value) end,
         function(value) return QUALITY_NAMES[math.floor(value)] or tostring(math.floor(value)) end)
+
+    ------------------------------------------------------------------
+    -- Meine Kasse (seit 1.6.0)
+    ------------------------------------------------------------------
+    AddSectionHeader(layout, L["OPT_SECTION_KASSE"])
+
+    AddCheckbox(category, "grindkeep_kasseEnabled", L["OPT_KASSE_LABEL"],
+        L["OPT_KASSE_TOOLTIP"],
+        function() return DB.GetSetting("kasseEnabled") end,
+        function(value)
+            DB.SetSetting("kasseEnabled", value)
+            if _G.GrindkeepUI and _G.GrindkeepUI.LayoutHeaderButtons then
+                _G.GrindkeepUI.LayoutHeaderButtons()
+            end
+        end,
+        DB.SettingDefaults.kasseEnabled)
+
+    AddCheckbox(category, "grindkeep_farmBarShown", L["OPT_FARMBAR_LABEL"],
+        L["OPT_FARMBAR_TOOLTIP"],
+        function() return DB.GetSetting("farmBarShown") end,
+        function(value)
+            DB.SetSetting("farmBarShown", value)
+            if _G.GrindkeepFarmUI then _G.GrindkeepFarmUI.UpdateMini() end
+        end,
+        DB.SettingDefaults.farmBarShown)
+
+    AddCheckbox(category, "grindkeep_farmDungeonAuto", L["OPT_FARMDJ_LABEL"],
+        L["OPT_FARMDJ_TOOLTIP"],
+        function() return DB.GetSetting("farmDungeonAuto") end,
+        function(value) DB.SetSetting("farmDungeonAuto", value) end,
+        DB.SettingDefaults.farmDungeonAuto)
+
+    AddCheckbox(category, "grindkeep_realCapWarn", L["OPT_REALCAP_LABEL"],
+        L["OPT_REALCAP_TOOLTIP"],
+        function() return DB.GetSetting("realCapWarn") end,
+        function(value) DB.SetSetting("realCapWarn", value) end,
+        DB.SettingDefaults.realCapWarn)
+
+    -- Wochenziel Lorenhallreals (seit 1.10.0; auch per Klick auf die Kachel in der Wochenbilanz)
+    AddSlider(category, "grindkeep_realGoal", L["OPT_REALGOAL_LABEL"],
+        L["OPT_REALGOAL_TOOLTIP"],
+        10, 400, 5,
+        DB.SettingDefaults.realGoal,
+        function() return tonumber(DB.GetSetting("realGoal")) or DB.SettingDefaults.realGoal end,
+        function(value)
+            DB.SetSetting("realGoal", math.floor(value))
+            if _G.GrindkeepWeekUI then _G.GrindkeepWeekUI.Refresh() end
+        end,
+        function(value) return tostring(math.floor(value)) end)
+
+    AddSectionHeader(layout, L["OPT_SECTION_AUKTION"]) -- seit 1.15.0
+    AddCheckbox(category, "grindkeep_auctionDrafts", L["OPT_DRAFTS_LABEL"], L["OPT_DRAFTS_TOOLTIP"],
+        function() return DB.GetSetting("auctionDrafts") end,
+        function(value)
+            DB.SetSetting("auctionDrafts", value)
+            if _G.GrindkeepMarktUI then _G.GrindkeepMarktUI.Apply() end
+        end,
+        DB.SettingDefaults.auctionDrafts)
+
+    AddSectionHeader(layout, L["OPT_SECTION_CHAR"]) -- NEU PvP/Berufe
+    AddCheckbox(category, "grindkeep_pvpCapWarn", L["OPT_PVPCAP_LABEL"], L["OPT_PVPCAP_TOOLTIP"], -- NEU PvP/Berufe
+        function() return DB.GetSetting("pvpCapWarn") end, function(v) DB.SetSetting("pvpCapWarn", v) end, DB.SettingDefaults.pvpCapWarn) -- NEU PvP/Berufe
+    AddCheckbox(category, "grindkeep_berufeCdNotice", L["OPT_CDNOTICE_LABEL"], L["OPT_CDNOTICE_TOOLTIP"], -- NEU PvP/Berufe
+        function() return DB.GetSetting("berufeCdNotice") end, function(v) DB.SetSetting("berufeCdNotice", v) end, DB.SettingDefaults.berufeCdNotice) -- NEU PvP/Berufe
 
     ------------------------------------------------------------------
     -- Gespeicherte Daten: Aufbewahrungsdauer

@@ -15,6 +15,7 @@
 ]]
 
 local DB = _G.GrindkeepDatabase
+local Texte = _G.GrindkeepTexte
 local L = _G.GrindkeepLocale
 
 local function T() return _G.GrindkeepTheme end
@@ -71,6 +72,7 @@ local Refresh -- Vorwaertsdeklaration
 -- Neuer Eintrag
 -- ============================================================
 local addLabel = body:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+if _G.GrindkeepTheme then _G.GrindkeepTheme.TextColor(addLabel, "heading") end
 addLabel:SetPoint("TOPLEFT", body, "TOPLEFT", 2, -6)
 addLabel:SetText(L["COLLECT_ADD_LABEL"])
 
@@ -223,6 +225,24 @@ exportBtn:SetScript("OnClick", function()
 end)
 if T() then T().SkinButton(exportBtn) end
 
+-- Fehlendes als Einkaufsliste an Auctionator (Entwurf, seit 1.15.0)
+local marketBtn = CreateFrame("Button", nil, body, "UIPanelButtonTemplate")
+marketBtn:SetSize(130, 20)
+marketBtn:SetPoint("RIGHT", exportBtn, "LEFT", -6, 0)
+marketBtn:SetText(L["MARKT_TO_AUCTIONATOR"])
+marketBtn:SetScript("OnClick", function() if _G.GrindkeepMarkt then _G.GrindkeepMarkt.ListFromCollect() end end)
+marketBtn:SetScript("OnEnter", function(self)
+    local tip = _G.GrindkeepMarkt and _G.GrindkeepMarkt.ListTip()
+    if not tip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText(tip[1])
+    GameTooltip:AddLine(tip[2], 1, 1, 1, true)
+    GameTooltip:Show()
+end)
+marketBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+marketBtn:Hide()
+if T() then T().SkinButton(marketBtn) end
+
 -- ============================================================
 -- Liste
 -- ============================================================
@@ -253,7 +273,7 @@ local function AcceptEdit(popup)
     if not data or not eb then return end
     local value = eb:GetText() or ""
     local spec = EDIT_FIELDS[data.field]
-    if spec and spec.numeric then value = tonumber(value) end
+    if spec and spec.numeric then value = Texte.Number(value) end
     if value == nil or not DB.UpdateCollectEntry(data.id, { [data.field] = value }) then
         Print(L["COLLECT_EDIT_INVALID"])
         return
@@ -458,6 +478,7 @@ end
 Refresh = function()
     HighlightFilter()
     if not CollectFrame:IsShown() then return end
+    marketBtn:SetShown(_G.GrindkeepAuktion ~= nil and _G.GrindkeepAuktion.Drafts())
     local list = DB.GetCollectList(showDone)
     listBox:SetDataProvider(CreateDataProvider(list), ScrollBoxConstants and ScrollBoxConstants.RetainScrollPosition)
 

@@ -23,6 +23,7 @@
 ]]
 
 local DB = _G.GrindkeepDatabase
+local Texte = _G.GrindkeepTexte
 local L = _G.GrindkeepLocale
 
 local Storage = {}
@@ -248,8 +249,9 @@ function Storage.HandleCommand(rest)
         P(string.format(L["STORAGE_OFF"], CurrentKey() or "?"))
     elseif sub == "entfernen" or sub == "remove" then
         local target
+        local want = Texte.Lower(arg)
         for _, c in ipairs(DB.GetStorageChars(true)) do
-            if c.key:lower() == arg:lower() or c.name:lower() == arg:lower() then target = c.key end
+            if Texte.Lower(c.key) == want or Texte.Lower(c.name) == want then target = c.key end
         end
         if target and DB.RemoveStorageChar(target) then
             P(string.format(L["STORAGE_REMOVED"], target))

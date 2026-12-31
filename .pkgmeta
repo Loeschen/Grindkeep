@@ -1,0 +1,9 @@
+# Paket-Einstellungen fuer den CurseForge-Packager: Ordnername und
+# Dateien, die nicht ins Addon-Paket gehoeren (nur fuer die Entwicklung).
+package-as: Grindkeep
+
+ignore:
+  - docs
+  - tests
+  - bilder
+  - .pkgmeta
